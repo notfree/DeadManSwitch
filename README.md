@@ -45,9 +45,10 @@ No port mapping is needed. Keep the named volume across invocations. If using a 
 ```sh
 python3 deadman.py --db demo.sqlite3 backup --to demo-snapshot.sqlite3
 python3 deadman.py --db demo-snapshot.sqlite3 status
+python3 deadman.py --db recovered.sqlite3 restore --from demo-snapshot.sqlite3
 ```
 
-A snapshot contains state and events at the time of the copy. Store it like the source database. Backups refuse to overwrite anything and require a local destination filesystem that supports hard links. To inspect or resume a snapshot, point the CLI at the snapshot path explicitly. A snapshot preserves the original deadlines; inspect its state before running a watcher against it.
+A snapshot contains state and events at the time of the copy. Store it like the source database. Backups refuse to overwrite anything and require a local destination filesystem that supports hard links. Use `restore` to recover into a new database. The recovered copy is paused, with no timers pending and its history preserved. You must arm it explicitly with a fresh deadline. The original snapshot is not changed. Do not start a watcher directly on a snapshot: it preserves the old deadlines.
 
 ## Tests
 

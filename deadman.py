@@ -99,8 +99,8 @@ def operate(path, command, now):
         return snapshot(db)
 
 
-def backup(path, destination):
-    """Write a consistent private SQLite snapshot; never overwrite a file."""
+def copy_database(path, destination, *, restored_at=None):
+    """Stage and validate a private SQLite copy before publishing it."""
     source = Path(path).absolute()
     target = Path(destination).absolute()
     if not source.is_file():
@@ -119,12 +119,36 @@ def backup(path, destination):
                 src.backup(out)
                 if out.execute("PRAGMA quick_check").fetchone() != ("ok",):
                     raise StateError("snapshot integrity check failed")
+        if restored_at is not None:
+            with transaction(staged) as db:
+                current = snapshot(db)
+                if restored_at < current["observed_at"]:
+                    raise StateError("clock is earlier than the snapshot; restore refused")
+                db.execute("""UPDATE switch
+                              SET state='paused', deadline=NULL,
+                                  grace_ends=NULL, observed_at=? WHERE id=1""",
+                           (restored_at,))
+                db.execute("INSERT INTO events(at, kind) VALUES (?, 'restored_paused')",
+                           (restored_at,))
+                result = snapshot(db)
+        else:
+            result = {"mode": "simulation", "backed_up_to": str(target)}
         with open(staged, "rb") as stream:
             os.fsync(stream.fileno())
         os.link(staged, target)  # atomic, rejects existing destination even after a race
-        return {"mode": "simulation", "backed_up_to": str(target)}
+        return result
     finally:
         os.unlink(staged)
+
+
+def backup(path, destination):
+    """Write a consistent private SQLite snapshot; never overwrite a file."""
+    return copy_database(path, destination)
+
+
+def restore(path, destination, now):
+    """Create a paused database from a snapshot and preserve its event log."""
+    return copy_database(path, destination, restored_at=now)
 
 
 def main(argv=None):
@@ -139,6 +163,8 @@ def main(argv=None):
         cmd.add_parser(action)
     back = cmd.add_parser("backup", help="write a private snapshot without overwriting")
     back.add_argument("--to", required=True, help="new SQLite snapshot path")
+    recover = cmd.add_parser("restore", help="copy a snapshot into a new, paused database")
+    recover.add_argument("--from", dest="source", required=True, help="existing SQLite snapshot path")
     watch = cmd.add_parser("watch", help="poll until the simulation completes")
     watch.add_argument("--poll", type=int, default=5, help="poll interval in seconds (1–3600)")
     a = p.parse_args(argv)
@@ -148,6 +174,8 @@ def main(argv=None):
             out = operate(a.db, "status", int(time.time()))
         elif a.command == "backup":
             out = backup(a.db, a.to)
+        elif a.command == "restore":
+            out = restore(a.source, a.db, int(time.time()))
         elif a.command == "watch":
             if not 1 <= a.poll <= 3600:
                 raise StateError("poll must be from 1 to 3600 seconds")

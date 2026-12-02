@@ -33,4 +33,5 @@ jobs:
           run arm
           run watch --poll 1
           run backup --to /data/snapshot.sqlite3
+          docker run --rm --network none -v "$vol:/data" --entrypoint python deadman-ci /app/deadman.py --db /data/recovered.sqlite3 restore --from /data/snapshot.sqlite3
           run events | python3 -c 'import json,sys; events=json.load(sys.stdin); assert sum(e["kind"] == "would_notify" for e in events) == 1'

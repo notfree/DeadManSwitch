@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from deadman import StateError, backup, init, operate
+from deadman import StateError, backup, init, operate, restore
 
 
 class MonitorTest(unittest.TestCase):
@@ -101,6 +101,30 @@ class MonitorTest(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
 
+    def test_restore_never_resumes_grace_or_erases_history(self):
+        self.op("arm")
+        self.op("tick", 110)
+        snapshot = self.path.with_name("saved.db")
+        target = self.path.with_name("recovered.db")
+        backup(self.path, snapshot)
+        state = restore(snapshot, target, 200)
+        self.assertEqual((state["state"], state["deadline"], state["grace_ends"]),
+                         ("paused", None, None))
+        self.assertEqual(operate(target, "tick", 999)["state"], "paused")
+        self.assertEqual(operate(target, "events", 200)[:-1], self.op("events"))
+        self.assertEqual(operate(target, "events", 200)[-1]["kind"], "restored_paused")
+        self.assertEqual(operate(snapshot, "status", 200)["state"], "grace")
+        with self.assertRaises(FileExistsError):
+            restore(snapshot, target, 1000)
+        self.assertEqual(operate(target, "status", 1000)["observed_at"], 999)
+
+    def test_restore_rejects_backward_clock_and_leaves_no_target(self):
+        target = self.path.with_name("recovered.db")
+        with self.assertRaisesRegex(StateError, "earlier"):
+            restore(self.path, target, 99)
+        self.assertFalse(target.exists())
+        self.assertFalse(list(target.parent.glob(".deadman-backup-*")))
+
     def test_backup_does_not_create_missing_source(self):
         missing = self.path.with_name("missing.db")
         target = self.path.with_name("unused.db")
@@ -151,6 +175,13 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(run("backup", "--to", str(snapshot)).returncode, 0)
         self.assertNotEqual(run("backup", "--to", str(snapshot)).returncode, 0)
         self.assertEqual(operate(snapshot, "status", 0)["state"], "paused")
+        run("arm")
+        recovered = self.path.with_name("cli-recovered.db")
+        result = subprocess.run([sys.executable, str(cli), "--db", str(recovered),
+                                 "restore", "--from", str(snapshot)], check=True,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(json.loads(result.stdout)["state"], "paused")
+        self.assertEqual(operate(recovered, "events", 0)[-1]["kind"], "restored_paused")
 
 
 if __name__ == "__main__":
