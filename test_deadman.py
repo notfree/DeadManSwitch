@@ -67,6 +67,24 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(states, ["simulated"] * 16)
         self.assertEqual(sum(e["kind"] == "would_notify" for e in self.op("events")), 1)
 
+    def test_reset_requires_completed_simulation_and_preserves_audit(self):
+        with self.assertRaises(StateError):
+            self.op("reset")
+        self.op("arm")
+        self.op("tick", 110)
+        self.op("tick", 115)
+        state = self.op("reset", 116)
+        self.assertEqual((state["state"], state["deadline"], state["grace_ends"]),
+                         ("paused", None, None))
+        self.assertEqual(self.op("tick", 120)["state"], "paused")
+        self.assertEqual(self.op("arm", 121)["deadline"], 131)
+        self.op("tick", 131)
+        self.op("tick", 136)
+        self.assertEqual([e["kind"] for e in self.op("events")], [
+            "initialized", "armed", "grace_started", "would_notify", "reset",
+            "armed", "grace_started", "would_notify",
+        ])
+
     def test_init_never_overwrites(self):
         with self.assertRaises(FileExistsError):
             init(self.path, 10, 5, 100)

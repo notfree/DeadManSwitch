@@ -16,7 +16,7 @@ python3 deadman.py --db demo.sqlite3 tick   # simulated
 python3 deadman.py --db demo.sqlite3 events # contains exactly one would_notify
 ```
 
-Use `check-in` instead of the final tick to recover during grace, or `pause` to disarm. A completed simulation remains terminal; use a fresh database for another demo. `status` and `events` open existing data without changing it.
+Use `check-in` instead of the final tick to recover during grace, or `pause` to disarm. After a completed simulation, `reset` returns to paused while preserving the event log. You must arm explicitly to start another cycle. `status` and `events` open existing data without changing it.
 
 To poll automatically until the simulation completes, run `python3 deadman.py --db demo.sqlite3 watch --poll 1` after arming (instead of the two manual ticks). Run `check-in` or `pause` in a separate terminal to prevent the simulated event.
 

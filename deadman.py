@@ -78,6 +78,8 @@ def operate(path, command, now):
             state, deadline, grace_ends, event = "armed", now + row["interval_seconds"], None, "checked_in"
         elif command == "pause" and state in ("armed", "grace"):
             state, deadline, grace_ends, event = "paused", None, None, "paused"
+        elif command == "reset" and state == "simulated":
+            state, deadline, grace_ends, event = "paused", None, None, "reset"
         elif command == "tick":
             if state == "armed" and now >= deadline:
                 # A long shutdown never skips the grace period.
@@ -101,7 +103,7 @@ def main(argv=None):
     ip = cmd.add_parser("init")
     ip.add_argument("--interval", type=int, required=True, help="time between check-ins in seconds")
     ip.add_argument("--grace", type=int, required=True, help="grace duration in seconds")
-    for action in ("arm", "check-in", "pause", "tick", "status", "events"):
+    for action in ("arm", "check-in", "pause", "tick", "status", "events", "reset"):
         cmd.add_parser(action)
     watch = cmd.add_parser("watch", help="poll until the simulation completes")
     watch.add_argument("--poll", type=int, default=5, help="poll interval in seconds (1–3600)")
