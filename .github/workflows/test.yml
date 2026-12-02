@@ -1,0 +1,35 @@
+name: Test local simulator
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  simulation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact public commit
+        shell: bash
+        run: |
+          git init .
+          git remote add origin https://github.com/notfree/DeadManSwitch.git
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Run Python tests
+        run: python3 -m unittest -v
+      - name: Build and exercise the Docker CLI without network access
+        shell: bash
+        run: |
+          docker build -t deadman-ci .
+          vol="$(docker volume create)"
+          trap 'docker volume rm "$vol"' EXIT
+          run() {
+            docker run --rm --network none -v "$vol:/data" deadman-ci "$@"
+          }
+          run init --interval 1 --grace 1
+          run arm
+          run watch --poll 1
+          run events | python3 -c 'import json,sys; events=json.load(sys.stdin); assert sum(e["kind"] == "would_notify" for e in events) == 1'
