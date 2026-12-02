@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from deadman import StateError, backup, init, operate, restore
+from deadman import StateError, backup, init, operate, restore, watch
 
 
 class MonitorTest(unittest.TestCase):
@@ -141,6 +141,43 @@ class MonitorTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "POSIX file modes")
     def test_private_database_mode(self):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def run_watch(self, pairs, on_sleep=None):
+        walls, elapsed = zip(*pairs)
+        states = []
+        watch(self.path, 1, lambda row: states.append(row["state"]),
+              wall_clock=iter(walls).__next__, monotonic_clock=iter(elapsed).__next__,
+              sleep=on_sleep or (lambda _: None))
+        return states
+
+    def test_watch_allows_normal_expiry_and_a_late_check_in(self):
+        self.op("arm")
+        times = iter([110, 114, 124, 129])
+        def sleep(_):
+            if next(times) == 114:
+                self.op("check-in", 114)
+        states = self.run_watch([(109, 1), (110, 2), (114, 6), (124, 16), (129, 21)], sleep)
+        self.assertEqual(states, ["armed", "grace", "armed", "grace", "simulated"])
+        self.assertEqual(sum(e["kind"] == "would_notify" for e in self.op("events")), 1)
+
+    def test_watch_pauses_after_forward_jump_during_grace(self):
+        self.op("arm")
+        with self.assertRaisesRegex(StateError, "jumped forward"):
+            self.run_watch([(110, 1), (730, 2)])
+        after = self.op("status")
+        self.assertEqual((after["state"], after["deadline"], after["grace_ends"]),
+                         ("paused", None, None))
+        self.assertEqual(after["observed_at"], 110)
+        self.assertEqual([e["kind"] for e in self.op("events")],
+                         ["initialized", "armed", "grace_started", "clock_jump_paused"])
+        self.assertEqual(self.op("arm", 112)["deadline"], 122)
+
+    def test_watch_stops_after_backward_jump_without_writing(self):
+        self.op("arm")
+        with self.assertRaisesRegex(StateError, "backwards"):
+            self.run_watch([(110, 1), (108, 2)])
+        self.assertEqual(self.op("status")["observed_at"], 110)
+        self.assertEqual(self.op("events")[-1]["kind"], "grace_started")
 
     def test_watch_cli_end_to_end(self):
         path = self.path.with_name("watch.db")

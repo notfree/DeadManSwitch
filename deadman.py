@@ -10,6 +10,9 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 
+WATCH_CLOCK_TOLERANCE_SECONDS = 1.0
+
+
 class StateError(Exception):
     """The requested operation is not valid for the stored state."""
 
@@ -72,6 +75,9 @@ def operate(path, command, now):
             return row
         if command == "events":
             return [dict(r) for r in db.execute("SELECT * FROM events ORDER BY id")]
+        if command == "clock-jump-pause":
+            # Keep the ledger at its last trusted time, not the suspect sample.
+            now = max(now, row["observed_at"])
         if now < row["observed_at"]:
             raise StateError("clock moved backwards; no change was made")
         state, deadline, grace_ends = row["state"], row["deadline"], row["grace_ends"]
@@ -82,6 +88,10 @@ def operate(path, command, now):
             state, deadline, grace_ends, event = "armed", now + row["interval_seconds"], None, "checked_in"
         elif command == "pause" and state in ("armed", "grace"):
             state, deadline, grace_ends, event = "paused", None, None, "paused"
+        elif command == "clock-jump-pause":
+            if state not in ("armed", "grace"):
+                return row
+            state, deadline, grace_ends, event = "paused", None, None, "clock_jump_paused"
         elif command == "reset" and state == "simulated":
             state, deadline, grace_ends, event = "paused", None, None, "reset"
         elif command == "tick":
@@ -151,6 +161,35 @@ def restore(path, destination, now):
     return copy_database(path, destination, restored_at=now)
 
 
+def watch(path, poll, emit, *, wall_clock=time.time, monotonic_clock=time.monotonic,
+          sleep=time.sleep):
+    """Poll until completion, preferring a stop to an expiry on a clock jump."""
+    if not 1 <= poll <= 3600:
+        raise StateError("poll must be from 1 to 3600 seconds")
+    previous_state = None
+    previous_sample = None
+    while True:
+        wall, elapsed_clock = wall_clock(), monotonic_clock()
+        if previous_sample is not None:
+            prior_wall, prior_elapsed = previous_sample
+            divergence = (wall - prior_wall) - (elapsed_clock - prior_elapsed)
+            if wall < prior_wall or divergence < -WATCH_CLOCK_TOLERANCE_SECONDS:
+                raise StateError("clock moved backwards relative to elapsed time; watch stopped")
+            if divergence > WATCH_CLOCK_TOLERANCE_SECONDS:
+                result = operate(path, "clock-jump-pause", int(prior_wall))
+                if result["state"] != previous_state:
+                    emit(result)
+                raise StateError("clock jumped forward; watch stopped, run status before rearming")
+        current = operate(path, "tick", int(wall))
+        if current["state"] != previous_state:
+            emit(current)
+            previous_state = current["state"]
+        if previous_state == "simulated":
+            return
+        previous_sample = (wall, elapsed_clock)
+        sleep(poll)
+
+
 def main(argv=None):
     """Run a command with JSON output and an actionable nonzero error status."""
     p = argparse.ArgumentParser(description=__doc__)
@@ -165,8 +204,8 @@ def main(argv=None):
     back.add_argument("--to", required=True, help="new SQLite snapshot path")
     recover = cmd.add_parser("restore", help="copy a snapshot into a new, paused database")
     recover.add_argument("--from", dest="source", required=True, help="existing SQLite snapshot path")
-    watch = cmd.add_parser("watch", help="poll until the simulation completes")
-    watch.add_argument("--poll", type=int, default=5, help="poll interval in seconds (1–3600)")
+    wp = cmd.add_parser("watch", help="poll until the simulation completes")
+    wp.add_argument("--poll", type=int, default=5, help="poll interval in seconds (1–3600)")
     a = p.parse_args(argv)
     try:
         if a.command == "init":
@@ -177,17 +216,8 @@ def main(argv=None):
         elif a.command == "restore":
             out = restore(a.source, a.db, int(time.time()))
         elif a.command == "watch":
-            if not 1 <= a.poll <= 3600:
-                raise StateError("poll must be from 1 to 3600 seconds")
-            previous = None
-            while True:
-                current = operate(a.db, "tick", int(time.time()))
-                if current["state"] != previous:
-                    print(json.dumps(current, sort_keys=True), flush=True)
-                    previous = current["state"]
-                if previous == "simulated":
-                    return 0
-                time.sleep(a.poll)
+            watch(a.db, a.poll, lambda state: print(json.dumps(state, sort_keys=True), flush=True))
+            return 0
         else:
             out = operate(a.db, a.command, int(time.time()))
         print(json.dumps(out, sort_keys=True))

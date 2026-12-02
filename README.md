@@ -36,7 +36,7 @@ No port mapping is needed. Keep the named volume across invocations. If using a 
 
 - Starts paused and requires explicit arming. A check-in moves the deadline and clears grace.
 - Use `watch` for periodic checks or `tick` for one check. Without either, there is no automatic progress. The first tick after the deadline starts a **full grace period**, even after downtime.
-- Crossing the grace boundary logs a simulated `would_notify` once. Concurrent ticks serialize through SQLite. A large forward clock step during an existing grace period can shorten the effective wait; the transition is still simulation only. A backward clock step blocks writes until wall time catches up.
+- Crossing the grace boundary logs a simulated `would_notify` once. Concurrent ticks serialize through SQLite. While a single `watch` is running, it compares wall time with monotonic elapsed time between polls. A forward discrepancy greater than one second pauses an armed switch and stops the watcher instead of logging a simulated notification. A detected backward step stops the watcher without a state change. Run `status` and check the system clock before restarting or rearming. Manual `tick` and the first poll after a restart have no previous clock sample; clock changes while the watcher is down cannot be detected this way.
 - A private database file is created on POSIX. Use a trusted local directory or local container volume; do not share the database with untrusted processes or use a network filesystem.
 - This prototype is not for emergencies, inheritance, or custody of sensitive material. Before considering real delivery, add authenticated enrollment, recovery, manual approval, and separate validation of false triggers and delivery failures.
 
