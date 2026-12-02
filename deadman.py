@@ -1,0 +1,139 @@
+"""Local-only check-in monitor. It never sends or releases anything."""
+import argparse
+import json
+import os
+import sqlite3
+import sys
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+
+class StateError(Exception):
+    """The requested operation is not valid for the stored state."""
+
+
+@contextmanager
+def transaction(path):
+    """Serialize writers and commit the state and event log together."""
+    with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA trusted_schema=OFF")
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+
+
+def init(path, interval, grace, now):
+    """Initialize an unarmed, simulation-only switch."""
+    if not 1 <= interval <= 365 * 86400 or not 1 <= grace <= 365 * 86400:
+        raise StateError("interval and grace must each be from 1 to 31,536,000 seconds")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    with transaction(path) as db:
+        db.execute("""CREATE TABLE switch (
+            id INTEGER PRIMARY KEY CHECK (id=1),
+            state TEXT NOT NULL CHECK(state IN ('paused','armed','grace','simulated')),
+            interval_seconds INTEGER NOT NULL,
+            grace_seconds INTEGER NOT NULL,
+            observed_at INTEGER NOT NULL,
+            deadline INTEGER,
+            grace_ends INTEGER
+        )""")
+        db.execute("""CREATE TABLE events (
+            id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL)""")
+        db.execute("INSERT INTO switch VALUES (1, 'paused', ?, ?, ?, NULL, NULL)",
+                   (interval, grace, now))
+        db.execute("INSERT INTO events(at, kind) VALUES (?, 'initialized')", (now,))
+
+
+def snapshot(db):
+    """Return the durable state, without changing it."""
+    state = dict(db.execute("SELECT * FROM switch WHERE id=1").fetchone())
+    del state["id"]
+    return {"mode": "simulation", **state}
+
+
+def operate(path, command, now):
+    """Apply one explicit state transition and return the committed snapshot."""
+    if not Path(path).is_file():
+        raise StateError("database not found; run init first")
+    with transaction(path) as db:
+        row = snapshot(db)
+        if command == "status":
+            return row
+        if command == "events":
+            return [dict(r) for r in db.execute("SELECT * FROM events ORDER BY id")]
+        if now < row["observed_at"]:
+            raise StateError("clock moved backwards; no change was made")
+        state, deadline, grace_ends = row["state"], row["deadline"], row["grace_ends"]
+        event = None
+        if command == "arm" and state == "paused":
+            state, deadline, grace_ends, event = "armed", now + row["interval_seconds"], None, "armed"
+        elif command == "check-in" and state in ("armed", "grace"):
+            state, deadline, grace_ends, event = "armed", now + row["interval_seconds"], None, "checked_in"
+        elif command == "pause" and state in ("armed", "grace"):
+            state, deadline, grace_ends, event = "paused", None, None, "paused"
+        elif command == "tick":
+            if state == "armed" and now >= deadline:
+                # A long shutdown never skips the grace period.
+                state, grace_ends, event = "grace", now + row["grace_seconds"], "grace_started"
+            elif state == "grace" and now >= grace_ends:
+                state, event = "simulated", "would_notify"
+        else:
+            raise StateError(f"{command} is not available while {state}")
+        db.execute("UPDATE switch SET state=?, observed_at=?, deadline=?, grace_ends=? WHERE id=1",
+                   (state, now, deadline, grace_ends))
+        if event:
+            db.execute("INSERT INTO events(at, kind) VALUES (?, ?)", (now, event))
+        return snapshot(db)
+
+
+def main(argv=None):
+    """Run a command with JSON output and an actionable nonzero error status."""
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--db", default="deadman.sqlite3", help="path to local SQLite database")
+    cmd = p.add_subparsers(dest="command", required=True)
+    ip = cmd.add_parser("init")
+    ip.add_argument("--interval", type=int, required=True, help="time between check-ins in seconds")
+    ip.add_argument("--grace", type=int, required=True, help="grace duration in seconds")
+    for action in ("arm", "check-in", "pause", "tick", "status", "events"):
+        cmd.add_parser(action)
+    watch = cmd.add_parser("watch", help="poll until the simulation completes")
+    watch.add_argument("--poll", type=int, default=5, help="poll interval in seconds (1–3600)")
+    a = p.parse_args(argv)
+    try:
+        if a.command == "init":
+            init(a.db, a.interval, a.grace, int(time.time()))
+            out = operate(a.db, "status", int(time.time()))
+        elif a.command == "watch":
+            if not 1 <= a.poll <= 3600:
+                raise StateError("poll must be from 1 to 3600 seconds")
+            previous = None
+            while True:
+                current = operate(a.db, "tick", int(time.time()))
+                if current["state"] != previous:
+                    print(json.dumps(current, sort_keys=True), flush=True)
+                    previous = current["state"]
+                if previous == "simulated":
+                    return 0
+                time.sleep(a.poll)
+        else:
+            out = operate(a.db, a.command, int(time.time()))
+        print(json.dumps(out, sort_keys=True))
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except FileExistsError:
+        print("Error: database already exists; refusing to overwrite", file=sys.stderr)
+    except (StateError, sqlite3.Error, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

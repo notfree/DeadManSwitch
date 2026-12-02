@@ -1,0 +1,111 @@
+"""Unit and command-line integration tests, with no real notifications."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from deadman import StateError, init, operate
+
+
+class MonitorTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "monitor.db"
+        init(self.path, 10, 5, 100)
+
+    def op(self, cmd, at=100):
+        return operate(self.path, cmd, at)
+
+    def test_unarmed_by_default(self):
+        self.assertEqual(self.op("tick", 1000)["state"], "paused")
+
+    def test_boundaries_and_one_event(self):
+        self.op("arm")
+        self.assertEqual(self.op("tick", 109)["state"], "armed")
+        self.assertEqual(self.op("tick", 110)["state"], "grace")
+        self.assertEqual(self.op("tick", 114)["state"], "grace")
+        self.assertEqual(self.op("tick", 115)["state"], "simulated")
+        self.op("tick", 200)
+        self.assertEqual([e["kind"] for e in self.op("events")],
+                         ["initialized", "armed", "grace_started", "would_notify"])
+
+    def test_downtime_cannot_skip_grace(self):
+        self.op("arm")
+        self.assertEqual(self.op("tick", 1000)["grace_ends"], 1005)
+        self.assertEqual(self.op("tick", 1000)["state"], "grace")
+
+    def test_check_in_cancels_grace(self):
+        self.op("arm")
+        self.op("tick", 110)
+        self.assertEqual(self.op("check-in", 114)["deadline"], 124)
+        self.assertEqual(self.op("tick", 115)["state"], "armed")
+
+    def test_pause_cancels_grace(self):
+        self.op("arm")
+        self.op("tick", 110)
+        self.assertEqual(self.op("pause", 114)["state"], "paused")
+        self.assertEqual(self.op("tick", 200)["state"], "paused")
+
+    def test_backward_time_does_not_change_db(self):
+        self.op("arm")
+        self.op("tick", 110)
+        before = self.op("status")
+        with self.assertRaisesRegex(StateError, "backwards"):
+            self.op("tick", 109)
+        self.assertEqual(self.op("status"), before)
+
+    def test_concurrent_ticks_log_only_once(self):
+        self.op("arm")
+        self.op("tick", 110)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            states = list(pool.map(lambda _: self.op("tick", 115)["state"], range(16)))
+        self.assertEqual(states, ["simulated"] * 16)
+        self.assertEqual(sum(e["kind"] == "would_notify" for e in self.op("events")), 1)
+
+    def test_init_never_overwrites(self):
+        with self.assertRaises(FileExistsError):
+            init(self.path, 10, 5, 100)
+        self.assertEqual(self.op("status")["state"], "paused")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_private_database_mode(self):
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_watch_cli_end_to_end(self):
+        path = self.path.with_name("watch.db")
+        cli = Path(__file__).with_name("deadman.py")
+        base = [sys.executable, str(cli), "--db", str(path)]
+        subprocess.run([*base, "init", "--interval", "1", "--grace", "1"],
+                       check=True, capture_output=True, timeout=5)
+        subprocess.run([*base, "arm"], check=True, capture_output=True, timeout=5)
+        result = subprocess.run([*base, "watch", "--poll", "1"],
+                                check=True, capture_output=True, text=True, timeout=8)
+        states = [json.loads(line)["state"] for line in result.stdout.splitlines()]
+        self.assertEqual(states[-2:], ["grace", "simulated"])
+        events = operate(path, "events", 100)
+        self.assertEqual(sum(e["kind"] == "would_notify" for e in events), 1)
+
+    def test_cli(self):
+        path = self.path.with_name("cli.db")
+        cli = Path(__file__).with_name("deadman.py")
+
+        def run(*args):
+            return subprocess.run([sys.executable, str(cli), "--db", str(path), *args],
+                                  capture_output=True, text=True)
+        self.assertNotEqual(run("status").returncode, 0)
+        self.assertEqual(json.loads(run("init", "--interval", "4", "--grace", "2").stdout)["state"],
+                         "paused")
+        self.assertNotEqual(run("check-in").returncode, 0)
+        self.assertEqual(json.loads(run("arm").stdout)["state"], "armed")
+        self.assertEqual(json.loads(run("check-in").stdout)["mode"], "simulation")
+        self.assertEqual(json.loads(run("pause").stdout)["state"], "paused")
+        self.assertEqual(len(json.loads(run("events").stdout)), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
