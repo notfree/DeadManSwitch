@@ -1,0 +1,47 @@
+# Dead Man Switch
+
+Local prototype for missed check-ins. **It never sends email, calls webhooks, reads secrets, publishes data, or deletes anything.** No third-party Python dependencies, no network listener. Python 3.10+.
+
+## Try it safely
+
+Run from this directory in a terminal. This short demo uses a fresh database called `demo.sqlite3`:
+
+```sh
+python3 deadman.py --db demo.sqlite3 init --interval 3 --grace 3
+python3 deadman.py --db demo.sqlite3 arm
+sleep 3
+python3 deadman.py --db demo.sqlite3 tick   # grace
+sleep 3
+python3 deadman.py --db demo.sqlite3 tick   # simulated
+python3 deadman.py --db demo.sqlite3 events # contains exactly one would_notify
+```
+
+Use `check-in` instead of the final tick to recover during grace, or `pause` to disarm. A completed simulation remains terminal; use a fresh database for another demo. `status` and `events` open existing data without changing it.
+
+To poll automatically until the simulation completes, run `python3 deadman.py --db demo.sqlite3 watch --poll 1` after arming (instead of the two manual ticks). Run `check-in` or `pause` in a separate terminal to prevent the simulated event.
+
+## Container (optional)
+
+```sh
+docker build -t deadman-switch:local .
+docker volume create deadman-data
+docker run --rm --network none -v deadman-data:/data deadman-switch:local init --interval 60 --grace 30
+docker run --rm --network none -v deadman-data:/data deadman-switch:local arm
+docker run --rm --network none -v deadman-data:/data deadman-switch:local watch --poll 5
+```
+
+No port mapping is needed. Keep the named volume across invocations. If using a pre-existing volume, its data directory must be writable by UID/GID 65532. The watcher runs in the foreground and exits after the simulation completes. Check in from another invocation on the same volume.
+
+## Behavior and limits
+
+- Starts paused and requires explicit arming. A check-in moves the deadline and clears grace.
+- Use `watch` for periodic checks or `tick` for one check. Without either, there is no automatic progress. The first tick after the deadline starts a **full grace period**, even after downtime.
+- Crossing the grace boundary logs a simulated `would_notify` once. Concurrent ticks serialize through SQLite. A large forward clock step during an existing grace period can shorten the effective wait; the transition is still simulation only. A backward clock step blocks writes until wall time catches up.
+- A private database file is created on POSIX. Use a trusted local directory or local container volume; do not share the database with untrusted processes or use a network filesystem.
+- This prototype is not for emergencies, inheritance, or custody of sensitive material. Before considering real delivery, add authenticated enrollment, recovery, manual approval, and separate validation of false triggers and delivery failures.
+
+## Tests
+
+```sh
+python3 -m unittest -v
+```
