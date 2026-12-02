@@ -40,6 +40,15 @@ No port mapping is needed. Keep the named volume across invocations. If using a 
 - A private database file is created on POSIX. Use a trusted local directory or local container volume; do not share the database with untrusted processes or use a network filesystem.
 - This prototype is not for emergencies, inheritance, or custody of sensitive material. Before considering real delivery, add authenticated enrollment, recovery, manual approval, and separate validation of false triggers and delivery failures.
 
+## Local snapshots
+
+```sh
+python3 deadman.py --db demo.sqlite3 backup --to demo-snapshot.sqlite3
+python3 deadman.py --db demo-snapshot.sqlite3 status
+```
+
+A snapshot contains state and events at the time of the copy. Store it like the source database. Backups refuse to overwrite anything and require a local destination filesystem that supports hard links. To inspect or resume a snapshot, point the CLI at the snapshot path explicitly. A snapshot preserves the original deadlines; inspect its state before running a watcher against it.
+
 ## Tests
 
 ```sh

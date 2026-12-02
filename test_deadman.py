@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from deadman import StateError, init, operate
+from deadman import StateError, backup, init, operate
 
 
 class MonitorTest(unittest.TestCase):
@@ -85,6 +85,30 @@ class MonitorTest(unittest.TestCase):
             "armed", "grace_started", "would_notify",
         ])
 
+    def test_backup_preserves_state_and_events_and_refuses_overwrite(self):
+        self.op("arm")
+        self.op("tick", 110)
+        copy = self.path.with_name("snapshot.db")
+        backup(self.path, copy)
+        self.assertEqual(operate(copy, "status", 110), self.op("status"))
+        self.assertEqual(operate(copy, "events", 110), self.op("events"))
+        self.op("pause", 111)
+        self.assertEqual(operate(copy, "status", 110)["state"], "grace")
+        with self.assertRaises(FileExistsError):
+            backup(self.path, copy)
+        self.assertEqual(operate(copy, "status", 110)["state"], "grace")
+        self.assertFalse(list(copy.parent.glob(".deadman-backup-*")))
+        if os.name == "posix":
+            self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+
+    def test_backup_does_not_create_missing_source(self):
+        missing = self.path.with_name("missing.db")
+        target = self.path.with_name("unused.db")
+        with self.assertRaisesRegex(StateError, "not found"):
+            backup(missing, target)
+        self.assertFalse(missing.exists())
+        self.assertFalse(target.exists())
+
     def test_init_never_overwrites(self):
         with self.assertRaises(FileExistsError):
             init(self.path, 10, 5, 100)
@@ -123,6 +147,10 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(json.loads(run("check-in").stdout)["mode"], "simulation")
         self.assertEqual(json.loads(run("pause").stdout)["state"], "paused")
         self.assertEqual(len(json.loads(run("events").stdout)), 4)
+        snapshot = self.path.with_name("cli-snapshot.db")
+        self.assertEqual(run("backup", "--to", str(snapshot)).returncode, 0)
+        self.assertNotEqual(run("backup", "--to", str(snapshot)).returncode, 0)
+        self.assertEqual(operate(snapshot, "status", 0)["state"], "paused")
 
 
 if __name__ == "__main__":

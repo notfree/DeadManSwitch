@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -53,7 +54,10 @@ def init(path, interval, grace, now):
 
 def snapshot(db):
     """Return the durable state, without changing it."""
-    state = dict(db.execute("SELECT * FROM switch WHERE id=1").fetchone())
+    row = db.execute("SELECT * FROM switch WHERE id=1").fetchone()
+    if row is None:
+        raise StateError("switch is not initialized")
+    state = dict(row)
     del state["id"]
     return {"mode": "simulation", **state}
 
@@ -95,6 +99,34 @@ def operate(path, command, now):
         return snapshot(db)
 
 
+def backup(path, destination):
+    """Write a consistent private SQLite snapshot; never overwrite a file."""
+    source = Path(path).absolute()
+    target = Path(destination).absolute()
+    if not source.is_file():
+        raise StateError("database not found; run init first")
+    if os.path.lexists(target):
+        raise FileExistsError(target)
+    fd, staged = tempfile.mkstemp(prefix=".deadman-backup-", dir=target.parent)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+            src.row_factory = sqlite3.Row
+            src.execute("PRAGMA trusted_schema=OFF")
+            # Fail before copying if this is not one of our databases.
+            snapshot(src)
+            with closing(sqlite3.connect(staged)) as out:
+                src.backup(out)
+                if out.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                    raise StateError("snapshot integrity check failed")
+        with open(staged, "rb") as stream:
+            os.fsync(stream.fileno())
+        os.link(staged, target)  # atomic, rejects existing destination even after a race
+        return {"mode": "simulation", "backed_up_to": str(target)}
+    finally:
+        os.unlink(staged)
+
+
 def main(argv=None):
     """Run a command with JSON output and an actionable nonzero error status."""
     p = argparse.ArgumentParser(description=__doc__)
@@ -105,6 +137,8 @@ def main(argv=None):
     ip.add_argument("--grace", type=int, required=True, help="grace duration in seconds")
     for action in ("arm", "check-in", "pause", "tick", "status", "events", "reset"):
         cmd.add_parser(action)
+    back = cmd.add_parser("backup", help="write a private snapshot without overwriting")
+    back.add_argument("--to", required=True, help="new SQLite snapshot path")
     watch = cmd.add_parser("watch", help="poll until the simulation completes")
     watch.add_argument("--poll", type=int, default=5, help="poll interval in seconds (1–3600)")
     a = p.parse_args(argv)
@@ -112,6 +146,8 @@ def main(argv=None):
         if a.command == "init":
             init(a.db, a.interval, a.grace, int(time.time()))
             out = operate(a.db, "status", int(time.time()))
+        elif a.command == "backup":
+            out = backup(a.db, a.to)
         elif a.command == "watch":
             if not 1 <= a.poll <= 3600:
                 raise StateError("poll must be from 1 to 3600 seconds")
@@ -131,7 +167,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         return 130
     except FileExistsError:
-        print("Error: database already exists; refusing to overwrite", file=sys.stderr)
+        print("Error: target file already exists; refusing to overwrite", file=sys.stderr)
     except (StateError, sqlite3.Error, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
     return 1

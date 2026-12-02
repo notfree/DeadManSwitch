@@ -32,4 +32,5 @@ jobs:
           run init --interval 1 --grace 1
           run arm
           run watch --poll 1
+          run backup --to /data/snapshot.sqlite3
           run events | python3 -c 'import json,sys; events=json.load(sys.stdin); assert sum(e["kind"] == "would_notify" for e in events) == 1'
