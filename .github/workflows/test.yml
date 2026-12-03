@@ -30,6 +30,7 @@ jobs:
             docker run --rm --network none -v "$vol:/data" deadman-ci "$@"
           }
           run init --interval 1 --grace 1
+          run doctor
           run arm
           run watch --poll 1
           run backup --to /data/snapshot.sqlite3

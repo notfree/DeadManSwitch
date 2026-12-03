@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -193,6 +194,74 @@ def watch(path, poll, emit, *, wall_clock=time.time, monotonic_clock=time.monoto
         sleep(poll)
 
 
+def valid_timers(mode, interval, grace, observed, deadline, grace_ends):
+    """Check cross-field state constraints that SQLite does not enforce."""
+    if any(type(x) is not int or not 1 <= x <= 365 * 86400 for x in (interval, grace)):
+        return False
+    if type(observed) is not int or observed < 0:
+        return False
+    if mode == "paused":
+        return deadline is None and grace_ends is None
+    if type(deadline) is not int or deadline < interval:
+        return False
+    if mode == "armed":
+        return grace_ends is None
+    if mode not in ("grace", "simulated") or type(grace_ends) is not int:
+        return False
+    if observed < deadline or grace_ends < deadline + grace:
+        return False
+    # A normal observation in grace cannot be at or beyond the grace limit.
+    return observed < grace_ends if mode == "grace" else observed >= grace_ends
+
+
+def doctor(path):
+    """Inspect database health without creating, repairing, or advancing state."""
+    source = Path(path).absolute()
+    results = {}
+    issues = []
+    report = {"mode": "simulation", "ok": False, "checks": results, "issues": issues}
+    try:
+        info = source.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise StateError("use the path to a regular Dead Man Switch database file")
+        results["file"] = "pass"
+        if os.name != "posix":
+            results["permissions"] = "not_checked_on_this_platform"
+        elif info.st_mode & 0o077:
+            results["permissions"] = "fail"
+            issues.append("Database is accessible to group or other users; restrict it to owner access.")
+        else:
+            results["permissions"] = "pass"
+        with source.open("rb") as stream:
+            header = stream.read(100)
+        if len(header) != 100 or header[:16] != b"SQLite format 3\0":
+            raise StateError("not a complete SQLite database; use a known-good snapshot")
+        # The simulator uses rollback journaling. SQLite can create shared files
+        # even on a read-only connection to a WAL database, so refuse that mode.
+        if header[18:20] != b"\x01\x01":
+            raise StateError("unsupported SQLite journal format; inspect a rollback-mode snapshot")
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            if db.execute("PRAGMA quick_check(1)").fetchall() != [("ok",)]:
+                raise StateError("SQLite quick_check failed; restore a known-good snapshot")
+            results["sqlite_integrity"] = "pass"
+            rows = db.execute("""SELECT id, state, interval_seconds, grace_seconds,
+                                        observed_at, deadline, grace_ends
+                                 FROM switch LIMIT 2""").fetchall()
+            db.execute("SELECT id, at, kind FROM events LIMIT 1").fetchone()
+            if len(rows) != 1 or rows[0][0] != 1 or not valid_timers(*rows[0][1:]):
+                raise StateError("state or timers are inconsistent; keep paused and restore a known-good snapshot")
+            results["state_timers"] = "pass"
+    except FileNotFoundError:
+        issues.append("Database not found; check --db or initialize a new path.")
+    except (StateError, sqlite3.Error, OSError) as exc:
+        issues.append(str(exc))
+    report["ok"] = not issues
+    return report
+
+
 def main(argv=None):
     """Run a command with JSON output and an actionable nonzero error status."""
     p = argparse.ArgumentParser(description=__doc__)
@@ -201,7 +270,7 @@ def main(argv=None):
     ip = cmd.add_parser("init")
     ip.add_argument("--interval", type=int, required=True, help="time between check-ins in seconds")
     ip.add_argument("--grace", type=int, required=True, help="grace duration in seconds")
-    for action in ("arm", "check-in", "pause", "tick", "status", "events", "reset"):
+    for action in ("arm", "check-in", "pause", "tick", "status", "events", "reset", "doctor"):
         cmd.add_parser(action)
     back = cmd.add_parser("backup", help="write a private snapshot without overwriting")
     back.add_argument("--to", required=True, help="new SQLite snapshot path")
@@ -214,6 +283,10 @@ def main(argv=None):
         if a.command == "init":
             init(a.db, a.interval, a.grace, int(time.time()))
             out = operate(a.db, "status", int(time.time()))
+        elif a.command == "doctor":
+            report = doctor(a.db)
+            print(json.dumps(report, sort_keys=True))
+            return 0 if report["ok"] else 1
         elif a.command == "backup":
             out = backup(a.db, a.to)
         elif a.command == "restore":

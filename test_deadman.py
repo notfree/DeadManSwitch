@@ -2,13 +2,14 @@
 import concurrent.futures
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from deadman import StateError, backup, init, operate, restore, watch
+from deadman import StateError, backup, doctor, init, operate, restore, watch
 
 
 class MonitorTest(unittest.TestCase):
@@ -133,6 +134,53 @@ class MonitorTest(unittest.TestCase):
         self.assertFalse(missing.exists())
         self.assertFalse(target.exists())
 
+    def test_doctor_inspects_all_normal_states_without_writing(self):
+        for command, at in [(None, 100), ("arm", 100), ("tick", 110), ("tick", 115)]:
+            if command:
+                self.op(command, at)
+            before = self.path.read_bytes()
+            items = list(self.path.parent.iterdir())
+            report = doctor(self.path)
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["checks"]["state_timers"], "pass")
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(list(self.path.parent.iterdir()), items)
+
+    def test_doctor_rejects_inconsistent_timers_and_preserves_database(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE switch SET deadline=999")
+        db.close()
+        before = self.path.read_bytes()
+        report = doctor(self.path)
+        self.assertFalse(report["ok"])
+        self.assertIn("timers are inconsistent", report["issues"][0])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_doctor_rejects_missing_and_corrupt_inputs_without_creating_files(self):
+        missing = self.path.with_name("missing.db")
+        self.assertFalse(doctor(missing)["ok"])
+        self.assertFalse(missing.exists())
+        bad = self.path.with_name("not-sqlite.db")
+        bad.write_bytes(b"corrupt")
+        self.assertFalse(doctor(bad)["ok"])
+        self.assertEqual(bad.read_bytes(), b"corrupt")
+
+    def test_doctor_refuses_wal_without_creating_companion_files(self):
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+        db.close()
+        before = set(self.path.parent.iterdir())
+        self.assertFalse(doctor(self.path)["ok"])
+        self.assertEqual(set(self.path.parent.iterdir()), before)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file modes")
+    def test_doctor_flags_public_mode_without_changing_it(self):
+        self.path.chmod(0o644)
+        report = doctor(self.path)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["checks"]["permissions"], "fail")
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o644)
+
     def test_init_never_overwrites(self):
         with self.assertRaises(FileExistsError):
             init(self.path, 10, 5, 100)
@@ -222,8 +270,14 @@ class MonitorTest(unittest.TestCase):
             return subprocess.run([sys.executable, str(cli), "--db", str(path), *args],
                                   capture_output=True, text=True)
         self.assertNotEqual(run("status").returncode, 0)
+        missing = run("doctor")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertFalse(json.loads(missing.stdout)["ok"])
         self.assertEqual(json.loads(run("init", "--interval", "4", "--grace", "2").stdout)["state"],
                          "paused")
+        checked = run("doctor")
+        self.assertEqual(checked.returncode, 0)
+        self.assertTrue(json.loads(checked.stdout)["ok"])
         self.assertNotEqual(run("check-in").returncode, 0)
         self.assertEqual(json.loads(run("arm").stdout)["state"], "armed")
         self.assertEqual(json.loads(run("check-in").stdout)["mode"], "simulation")

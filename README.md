@@ -50,6 +50,14 @@ python3 deadman.py --db recovered.sqlite3 restore --from demo-snapshot.sqlite3
 
 A snapshot contains state and events at the time of the copy. Store it like the source database. Backups refuse to overwrite anything and require a local destination filesystem that supports hard links. Use `restore` to recover into a new database. The recovered copy is paused, with no timers pending and its history preserved. You must arm it explicitly with a fresh deadline. The original snapshot is not changed. Do not start a watcher directly on a snapshot: it preserves the old deadlines.
 
+## Read-only health check
+
+```sh
+python3 deadman.py --db demo.sqlite3 doctor
+```
+
+`doctor` returns JSON and exits nonzero when it finds an issue. It checks SQLite integrity, expected timer relationships, and file access for group or other users on POSIX. It never initializes or repairs a database. It refuses WAL-mode files so it does not create SQLite companion files and skips the permission check on non-POSIX systems. A passing report is not a guarantee that the watcher is running.
+
 ## Tests
 
 ```sh
