@@ -37,6 +37,38 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual([e["kind"] for e in self.op("events")],
                          ["initialized", "armed", "grace_started", "would_notify"])
 
+    def test_halt_during_grace_latches_until_explicitly_cleared(self):
+        self.op("arm")
+        self.op("tick", 110)
+        self.assertTrue(self.op("halt", 109)["halted"])  # fail safe even when the clock regresses
+        self.assertTrue(self.op("halt", 111)["halted"])
+        self.assertTrue(self.op("watch-start", 500)["halted"])
+        with self.assertRaisesRegex(StateError, "clear the halt"):
+            self.op("arm", 500)
+        self.assertEqual(self.op("clear-halt", 500)["state"], "paused")
+        self.assertEqual(self.op("tick", 900)["state"], "paused")
+        self.assertEqual(self.op("arm", 900)["deadline"], 910)
+        self.assertEqual([x["kind"] for x in self.op("events")],
+                         ["initialized", "armed", "grace_started", "halted", "halt_cleared", "armed"])
+
+    def test_restore_preserves_halt(self):
+        self.op("halt")
+        copied = self.path.with_name("copy.db")
+        restored = restore(self.path, copied, 100)
+        self.assertTrue(restored["halted"])
+        with self.assertRaises(StateError):
+            operate(copied, "arm", 101)
+
+    def test_timer_changes_apply_only_to_next_cycle(self):
+        for invalid in (0, -1, 31536001, True, 1.25):
+            with self.assertRaises(StateError):
+                operate(self.path, "configure", 100, interval=invalid, grace=6)
+        operate(self.path, "configure", 100, interval=20, grace=6)
+        self.assertEqual(self.op("arm")["deadline"], 120)
+        with self.assertRaises(StateError):
+            operate(self.path, "configure", 101, interval=1, grace=1)
+        self.assertEqual(self.op("tick", 120)["grace_ends"], 126)
+
     def test_downtime_cannot_skip_grace(self):
         self.op("arm")
         self.assertEqual(self.op("tick", 1000)["grace_ends"], 1005)

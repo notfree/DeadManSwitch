@@ -34,10 +34,15 @@ def transaction(path):
             raise
 
 
+def validate_timing(interval, grace):
+    """Enforce the same limits at initialization and after it."""
+    if any(type(number) is not int or not 1 <= number <= 365 * 86400 for number in (interval, grace)):
+        raise StateError("interval and grace must each be from 1 to 31,536,000 seconds")
+
+
 def init(path, interval, grace, now):
     """Initialize an unarmed, simulation-only switch."""
-    if not 1 <= interval <= 365 * 86400 or not 1 <= grace <= 365 * 86400:
-        raise StateError("interval and grace must each be from 1 to 31,536,000 seconds")
+    validate_timing(interval, grace)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     os.close(fd)
     with transaction(path) as db:
@@ -57,6 +62,13 @@ def init(path, interval, grace, now):
         db.execute("INSERT INTO events(at, kind) VALUES (?, 'initialized')", (now,))
 
 
+def is_halted(db):
+    """Read the persistent halt latch from the existing transactional journal."""
+    row = db.execute("""SELECT kind FROM events WHERE kind IN ('halted', 'halt_cleared')
+                         ORDER BY id DESC LIMIT 1""").fetchone()
+    return row is not None and row[0] == "halted"
+
+
 def snapshot(db):
     """Return the durable state, without changing it."""
     row = db.execute("SELECT * FROM switch WHERE id=1").fetchone()
@@ -64,10 +76,10 @@ def snapshot(db):
         raise StateError("switch is not initialized")
     state = dict(row)
     del state["id"]
-    return {"mode": "simulation", **state}
+    return {"mode": "simulation", "halted": is_halted(db), **state}
 
 
-def operate(path, command, now):
+def operate(path, command, now, *, interval=None, grace=None):
     """Apply one explicit state transition and return the committed snapshot."""
     if not Path(path).is_file():
         raise StateError("database not found; run init first")
@@ -77,14 +89,26 @@ def operate(path, command, now):
             return row
         if command == "events":
             return [dict(r) for r in db.execute("SELECT * FROM events ORDER BY id")]
-        if command == "clock-jump-pause":
+        if command in ("clock-jump-pause", "halt"):
             # Keep the ledger at its last trusted time, not the suspect sample.
             now = max(now, row["observed_at"])
         if now < row["observed_at"]:
             raise StateError("clock moved backwards; no change was made")
         state, deadline, grace_ends = row["state"], row["deadline"], row["grace_ends"]
         event = None
-        if command == "arm" and state == "paused":
+        if command == "halt":
+            if row["halted"]:
+                return row
+            state, deadline, grace_ends, event = "paused", None, None, "halted"
+        elif command == "clear-halt" and row["halted"]:
+            state, deadline, grace_ends, event = "paused", None, None, "halt_cleared"
+        elif command == "configure" and state == "paused" and not row["halted"]:
+            validate_timing(interval, grace)
+            db.execute("UPDATE switch SET interval_seconds=?, grace_seconds=? WHERE id=1", (interval, grace))
+            event = "timing_configured"
+        elif command == "arm" and state == "paused":
+            if row["halted"]:
+                raise StateError("clear the halt before arming")
             state, deadline, grace_ends, event = "armed", now + row["interval_seconds"], None, "armed"
         elif command == "check-in" and state in ("armed", "grace"):
             state, deadline, grace_ends, event = "armed", now + row["interval_seconds"], None, "checked_in"
@@ -341,7 +365,10 @@ def main(argv=None):
     ip = cmd.add_parser("init")
     ip.add_argument("--interval", type=int, required=True, help="time between check-ins in seconds")
     ip.add_argument("--grace", type=int, required=True, help="grace duration in seconds")
-    for action in ("arm", "check-in", "pause", "tick", "status", "events", "reset", "doctor"):
+    cp = cmd.add_parser("configure", help="set timer durations while paused")
+    cp.add_argument("--interval", type=int, required=True)
+    cp.add_argument("--grace", type=int, required=True)
+    for action in ("halt", "clear-halt", "arm", "check-in", "pause", "tick", "status", "events", "reset", "doctor"):
         cmd.add_parser(action)
     back = cmd.add_parser("backup", help="write a private snapshot without overwriting")
     back.add_argument("--to", required=True, help="new SQLite snapshot path")
@@ -367,6 +394,8 @@ def main(argv=None):
         elif a.command == "watch":
             watch(a.db, a.poll, lambda state: print(json.dumps(state, sort_keys=True), flush=True))
             return 0
+        elif a.command == "configure":
+            out = operate(a.db, a.command, int(time.time()), interval=a.interval, grace=a.grace)
         else:
             out = operate(a.db, a.command, int(time.time()))
         print(json.dumps(out, sort_keys=True))

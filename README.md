@@ -2,6 +2,8 @@
 
 Local prototype for missed check-ins. **It never sends email, calls webhooks, reads secrets, publishes data, or deletes anything.** No third-party Python dependencies. The optional operator console listens on localhost only by default. Python 3.10+.
 
+See [product requirements and implementation status](PRODUCT.md) for the Retro-BBS SaaS scope.
+
 ## Local browser console
 
 A single-operator dashboard with admin-key login, automatic monitoring, arm/check-in/pause/reset controls, and a recent-event journal. It is for local use and simulation only, not a public web service. Check-ins can be made from the browser or the original CLI.
@@ -24,6 +26,24 @@ docker compose up -d
 ```
 
 The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the init and keygen commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
+
+### Timer settings and emergency halt
+
+Use **Timer settings** while paused to change the interval and grace period without resetting the database. **Emergency halt** cancels pending timers and blocks arming. It persists across restarts and backups without deleting anything. **Clear halt** returns to paused, not armed. The equivalent CLI commands are `configure --interval 60 --grace 30`, `halt`, and `clear-halt`.
+
+### Machine check-ins (opt-in)
+
+Generate a separate credential with `console_app.py keygen --out checkin.key` and add
+`--check-in-key-file checkin.key` to `serve`. In Docker, generate it with
+`docker compose run --rm console keygen --out /data/checkin.key`, then apply it with
+`DMS_CHECKIN_KEY_FILE=/data/checkin.key docker compose up -d`. Keep the credential in a private local file or secret store. Do not include it in Git, shell history, or logs.
+
+A machine on the same host or using an authenticated private tunnel can send an empty
+`POST /v1/check-in` with `Authorization: Bearer <check-in key>`. A successful ping returns
+`204`; `409` means the switch cannot accept a ping (for example, it is paused).
+This credential cannot sign into the console, arm a switch, change settings, or clear a halt.
+The endpoint is disabled unless a separate key file is supplied. Keep it behind loopback
+and a private encrypted tunnel; do not send bearer credentials over a LAN HTTP connection.
 
 ## Run the demo in one command
 

@@ -18,7 +18,7 @@ import threading
 import time
 from urllib.parse import parse_qs
 
-from deadman import StateError, doctor, operate, poll_watch, watcher_lock
+from deadman import StateError, doctor, is_halted, operate, poll_watch, watcher_lock
 
 
 STATES = {
@@ -94,10 +94,11 @@ class Console(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, address, path, key):
+    def __init__(self, address, path, key, checkin_key=None):
         super().__init__(address, Handler)
         self.path = path
         self.key = key
+        self.checkin_key = checkin_key
         self.sessions = {}
         self.failures = deque()
         self.auth_lock = threading.Lock()
@@ -150,7 +151,7 @@ class Console(ThreadingHTTPServer):
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
-            row = db.execute("SELECT state, deadline, grace_ends FROM switch WHERE id=1").fetchone()
+            row = db.execute("SELECT state, deadline, grace_ends, interval_seconds, grace_seconds FROM switch WHERE id=1").fetchone()
             if not row:
                 raise StateError("No switch is initialized")
             entries = db.execute("SELECT at, kind FROM events ORDER BY id DESC LIMIT 15").fetchall()
@@ -158,7 +159,7 @@ class Console(ThreadingHTTPServer):
             # Derive it in the same read snapshot; no second write or sender.
             notices = db.execute("""SELECT id, at FROM events WHERE kind='would_notify'
                                     ORDER BY id DESC LIMIT 15""").fetchall()
-            return (*row, entries, notices)
+            return (*row, is_halted(db), entries, notices)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -222,10 +223,27 @@ class Handler(BaseHTTPRequestHandler):
         if not csrf:
             return self.signin()
         try:
-            state, deadline, grace, entries, notices = self.server.state_and_activity()
+            state, deadline, grace, interval_seconds, grace_seconds, halted, entries, notices = (
+                self.server.state_and_activity())
             name, detail = STATES[state]
             blocked = self.server.watch_error
             controls = ACTIONS[state] if not blocked else ([("pause", "Pause timer")] if state in ("armed", "grace") else [])
+            if halted:
+                name, detail = "Halted", "The timer is off and cannot be armed. Clearing the halt does not rearm it."
+                controls = [("clear-halt", "Clear halt (stay paused)")] if not blocked else []
+            else:
+                controls = [*controls, ("halt", "Emergency halt")]
+            settings = ""
+            if state == "paused" and not halted and not blocked:
+                settings = (
+                    '<section class="panel"><h2>Timer settings</h2><form class="signin" method="post" action="/action">'
+                    f'<input type="hidden" name="csrf" value="{csrf}">'
+                    '<label for="interval">Check-in interval (seconds)</label>'
+                    f'<input id="interval" name="interval" type="number" min="1" max="31536000" required value="{interval_seconds}">'
+                    '<label for="grace">Grace period (seconds)</label>'
+                    f'<input id="grace" name="grace" type="number" min="1" max="31536000" required value="{grace_seconds}">'
+                    '<button name="action" value="configure">Save timing</button></form></section>'
+                )
             buttons = "".join(self.button(csrf, *control) for control in controls)
             buttons += self.button(csrf, "logout", "Sign out")
             journal = "".join(f"<li><time>{escape(utc(at))}</time> · {escape(kind.replace('_', ' '))}</li>"
@@ -239,6 +257,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200, f'<section class="panel"><h2>{name}</h2><p>{detail}</p>{warning}'
                          f'<dl><dt>Deadline</dt><dd>{utc(deadline)}</dd><dt>Grace ends</dt><dd>{utc(grace)}</dd></dl>'
                          f'<div class="controls">{buttons}<a class="button" href="/">Refresh</a></div></section>'
+                         f'{settings}'
                          '<section class="panel"><h2>Simulated alert outbox</h2>'
                          '<p>Up to 15 completed simulations. These records are never delivered.</p>'
                          f'{outbox}</section>'
@@ -246,7 +265,31 @@ class Handler(BaseHTTPRequestHandler):
         except (StateError, sqlite3.Error, OSError, ValueError, KeyError, OverflowError):
             self.respond(503, '<p>Database is unavailable or invalid. Run the local doctor command.</p>')
 
+    def api_check_in(self):
+        """Accept an opt-in bearer credential with check-in authority only."""
+        key = self.server.checkin_key
+        if key is None:
+            return self.respond(404, "<p>Not found.</p>")
+        auth = self.headers.get_all("Authorization", [])
+        self_header = auth[0].encode("utf-8") if len(auth) == 1 else b""
+        if (not self.host() or self.headers.get_all("Origin") or
+                not hmac.compare_digest(self_header, b"Bearer " + key)):
+            return self.respond(403)
+        if self.headers.get("Transfer-Encoding") or self.headers.get_all("Content-Length", []) not in ([], ["0"]):
+            return self.respond(400)
+        if self.server.watch_error:
+            return self.respond(503)
+        try:
+            operate(self.server.path, "check-in", int(time.time()))
+        except StateError:
+            return self.respond(409)
+        except (sqlite3.Error, OSError):
+            return self.respond(503)
+        return self.respond(204)
+
     def do_POST(self):
+        if self.path == "/v1/check-in":
+            return self.api_check_in()
         host = self.host()
         origins = self.headers.get_all("Origin", [])
         same_origin = origins == [f"http://{host}"]
@@ -285,12 +328,19 @@ class Handler(BaseHTTPRequestHandler):
             self.server.revoke(current_token)
             return self.respond(303, location="/", cookie=(
                 "dms_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"))
-        if action not in {"arm", "check-in", "pause", "reset"}:
+        if action not in {"arm", "check-in", "pause", "reset", "halt", "clear-halt", "configure"}:
             return self.respond(400, "<p>Unknown action.</p>")
-        if self.server.watch_error and action != "pause":
+        if self.server.watch_error and action not in {"pause", "halt"}:
             return self.respond(409, '<p>Restart the watcher before trying this action.</p><a href="/">Back</a>')
         try:
-            operate(self.server.path, action, int(time.time()))
+            timing = {}
+            if action == "configure":
+                for name in ("interval", "grace"):
+                    value, *extra = fields.get(name, [""])
+                    if extra or not re.fullmatch(r"[0-9]{1,8}", value):
+                        raise StateError("Enter whole seconds for both durations")
+                    timing[name] = int(value)
+            operate(self.server.path, action, int(time.time()), **timing)
         except StateError as exc:
             return self.respond(409, f'<p>{escape(str(exc))}</p><a href="/">Back</a>')
         except (sqlite3.Error, OSError):
@@ -299,13 +349,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def running_console(db, key, address, poll):
+def running_console(db, key, address, poll, *, checkin_key=None):
     """Wire the real watcher to the HTTP server and shut it down cleanly."""
+    if checkin_key is not None and hmac.compare_digest(key, checkin_key):
+        raise StateError("The check-in key must be different from the admin key")
     with watcher_lock(db) as source:
         report = doctor(source)
         if not report["ok"]:
             raise StateError("; ".join(report["issues"]))
-        with Console(address, source, key) as http:
+        with Console(address, source, key, checkin_key) as http:
             worker = threading.Thread(target=http.watch_loop, args=(poll,), daemon=True)
             worker.start()
             try:
@@ -323,6 +375,8 @@ def main(argv=None):
     gen.add_argument("--out", required=True)
     serve = cmd.add_parser("serve", help="run the local browser console and watcher")
     serve.add_argument("--key-file", required=True)
+    serve.add_argument("--check-in-key-file", default=os.environ.get("DMS_CHECKIN_KEY_FILE"),
+                       help="enable the local machine check-in endpoint with this separate key")
     serve.add_argument("--port", default=8765, type=int)
     serve.add_argument("--poll", default=1, type=int, choices=range(1, 61), metavar="{1..60}")
     serve.add_argument("--container-listen", action="store_true",
@@ -333,7 +387,9 @@ def main(argv=None):
             print(make_key(a.out))
             return 0
         bind = "0.0.0.0" if a.container_listen else "127.0.0.1"
-        with running_console(a.db, read_key(a.key_file), (bind, a.port), a.poll) as http:
+        checkin_key = read_key(a.check_in_key_file) if a.check_in_key_file else None
+        with running_console(a.db, read_key(a.key_file), (bind, a.port), a.poll,
+                             checkin_key=checkin_key) as http:
             print(f"Local console: http://127.0.0.1:{http.server_port}", flush=True)
             http.serve_forever()
         return 0

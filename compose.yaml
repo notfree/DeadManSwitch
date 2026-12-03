@@ -7,6 +7,8 @@ services:
       - "127.0.0.1:8765:8765"
     volumes:
       - deadman_data:/data
+    environment:
+      DMS_CHECKIN_KEY_FILE: "${DMS_CHECKIN_KEY_FILE:-}"
     read_only: true
     cap_drop:
       - ALL

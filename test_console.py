@@ -10,7 +10,7 @@ import unittest
 from urllib.parse import urlencode
 
 from console_app import make_key, read_key, running_console
-from deadman import init, operate
+from deadman import StateError, init, operate
 
 
 class ConsoleTest(unittest.TestCase):
@@ -23,21 +23,34 @@ class ConsoleTest(unittest.TestCase):
                 make_key(path)
             self.assertEqual(read_key(path), key.encode("ascii"))
 
+    def test_machine_key_is_disabled_by_default_and_cannot_be_admin_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "switch.db"
+            key = secrets.token_urlsafe(36).encode("ascii")
+            init(db, 60, 5, int(time.time()))
+            with self.assertRaisesRegex(StateError, "must be different"):
+                with running_console(db, key, ("127.0.0.1", 0), 1, checkin_key=key):
+                    self.fail("started with an overprivileged check-in key")
+            with running_console(db, key, ("127.0.0.1", 0), 1) as server:
+                self.assertIsNone(server.checkin_key)
+
     def test_full_local_http_workflow_and_default_denials(self):
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "sample.sqlite3"
             key = secrets.token_urlsafe(36)
             init(db, interval=4, grace=1, now=int(time.time()))
-            with running_console(db, key.encode("ascii"), ("127.0.0.1", 0), 1) as server:
+            machine_key = secrets.token_urlsafe(36)
+            with running_console(db, key.encode("ascii"), ("127.0.0.1", 0), 1,
+                                 checkin_key=machine_key.encode("ascii")) as server:
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
-                    self.exercise(server, db, key)
+                    self.exercise(server, db, key, machine_key)
                 finally:
                     server.shutdown()
                     thread.join(5)
 
-    def exercise(self, server, db, key):
+    def exercise(self, server, db, key, machine_key):
         host = f"127.0.0.1:{server.server_port}"
         origin = f"http://{host}"
 
@@ -56,6 +69,16 @@ class ConsoleTest(unittest.TestCase):
             finally:
                 conn.close()
 
+        def ping(bearer, **extra):
+            conn = http.client.HTTPConnection(host, timeout=5)
+            try:
+                conn.request("POST", "/v1/check-in", headers={"Authorization": "Bearer " + bearer, **extra})
+                response = conn.getresponse()
+                response.read()
+                return response.status
+            finally:
+                conn.close()
+
         def post(action, proof):
             return request("POST", "/action", {"action": action, "csrf": proof}, cookie=cookie)
 
@@ -70,6 +93,10 @@ class ConsoleTest(unittest.TestCase):
                                  from_origin="http://example.invalid")[0], 403)
         self.assertEqual(request("POST", "/action", {"action": "arm", "csrf": "x"})[0], 403)
         self.assertEqual(request("POST", "/login", {"key": "bad"})[0], 401)
+        self.assertEqual(request("POST", "/login", {"key": machine_key})[0], 401)
+        self.assertEqual(ping(key), 403)
+        self.assertEqual(ping(machine_key, Origin=origin), 403)
+        self.assertEqual(ping(machine_key), 409)
         code, headers, _ = request("POST", "/login", {"key": key})
         self.assertEqual(code, 303)
         raw_cookie = headers["Set-Cookie"]
@@ -82,6 +109,27 @@ class ConsoleTest(unittest.TestCase):
         self.assertIn("No simulated alerts yet.", panel)
         csrf = re.search(r'name="csrf" value="([^"]+)"', panel)[1]
         self.assertEqual(post("arm", "wrong")[0], 403)
+
+        def configure(interval, grace, proof=csrf):
+            return request("POST", "/action", {"action": "configure", "csrf": proof,
+                                                "interval": interval, "grace": grace}, cookie=cookie)[0]
+
+        self.assertEqual(configure("5", "2", "wrong"), 403)
+        self.assertEqual(configure("5", "0"), 409)
+        self.assertEqual(configure("3", "1"), 303)
+        self.assertEqual(operate(db, "status", 0)["interval_seconds"], 3)
+        self.assertEqual(post("arm", csrf)[0], 303)
+        self.assertEqual(configure("1", "1"), 409)
+        self.assertEqual(ping(machine_key), 204)
+        self.assertEqual(operate(db, "events", 0)[-1]["kind"], "checked_in")
+        self.assertEqual(post("halt", csrf)[0], 303)
+        halted = request("GET", "/", cookie=cookie)[2]
+        self.assertIn("Clear halt (stay paused)", halted)
+        self.assertEqual(ping(machine_key), 409)
+        self.assertNotIn("Arm timer", halted)
+        self.assertEqual(post("arm", csrf)[0], 409)
+        self.assertEqual(post("clear-halt", csrf)[0], 303)
+        self.assertEqual(operate(db, "status", 0)["state"], "paused")
         self.assertEqual(post("arm", csrf)[0], 303)
         self.assertIn("Check in now", request("GET", "/", cookie=cookie)[2])
         self.assertEqual(post("check-in", csrf)[0], 303)

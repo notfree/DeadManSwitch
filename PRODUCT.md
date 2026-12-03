@@ -1,0 +1,21 @@
+# Retro-BBS Dead Man Switch: product requirements and delivery status
+
+The product is a private, resilient service for scheduled check-ins and controlled notification delivery. The deployed local console is a simulator, not the production service. The order below puts identity and cancellation before external delivery.
+
+| Area | Requirements | Current implementation |
+| --- | --- | --- |
+| Operator controls | Check in, arm, pause, configurable interval and grace, explicit rearming, safety halt | Single local switch with browser and CLI controls. Halt survives restart and clears timers. Clearing halt never rearms. |
+| Multiple users and switches | Isolated tenants, multiple named switches, roles, scoped API tokens, cron schedules and heartbeat pings | Opt-in, check-in-only bearer key and heartbeat endpoint for the one local switch; no multi-user isolation or cron yet. |
+| Auth and recovery | OIDC, WebAuthn and TOTP, configurable factor combinations, recovery and revocation | Local admin key, bounded sessions, CSRF prevention. Not MFA or a tenant boundary. |
+| Retro-BBS entry points | Accessible terminal-style web app, keyboard controls, HTTPS and optional SSH | Local browser console and CLI; no public TLS or SSH BBS service. Do not use plaintext Telnet. |
+| Trigger payloads | User-encrypted text, files and JSON, quota enforcement | Not implemented. Execution of user scripts is not part of the local simulator. |
+| Notification delivery | PGP email, Telegram, Matrix, Signal, SFTP, IPFS, webhooks and paper escrow; parallel delivery, per-channel receipts and bounded retries | Durable dry-run history only. No outbound messages or publication. |
+| Incident response | Owner revocation, quorum global freeze, key rotation, hardware isolation, governed purge and legal hold | Reversible single-switch halt only. It neither deletes data nor stops other deployments. |
+| User-owned keys | Client-side encryption, threshold key shares across storage providers, offline recovery kit | Not implemented. |
+| Auditing | Private audit trail, integrity proofs, optional minimal public transparency anchors | Local journal only. Not immutable or publicly anchored. |
+| Integrations | REST, gRPC, GraphQL, workflow templates | CLI and authenticated local heartbeat endpoint; no public API, gRPC or GraphQL. |
+| Hardening | TLS, hardened runtime, external secret manager, signed images, SBOM, security scanning | Non-root, restricted local container; no production security certification. |
+| Redundancy | Replicated state and object storage, regional failover, drills, measured RPO/RTO | Local snapshot and paused restore. No regional replication or recovery objective verified. |
+| Operations | Monitoring, backups, incident and disaster-recovery runbooks, compliance review | Local read-only health check and CI; no hosted operational guarantees. |
+
+Release order: isolated switches and authenticated check-ins; MFA and recovery; durable notification approvals and recipient enrollment; encrypted attachments and gated delivery through test sinks; then operational hardening and tested failover. No production recipients, credentials, public exposure, destructive actions or transactions are needed to test these releases.
