@@ -148,7 +148,8 @@ def copy_database(path, destination, *, restored_at=None):
                 result = snapshot(db)
         else:
             result = {"mode": "simulation", "backed_up_to": str(target)}
-        with open(staged, "rb") as stream:
+        # Windows fsync requires a handle opened for writing.
+        with open(staged, "r+b") as stream:
             os.fsync(stream.fileno())
         os.link(staged, target)  # atomic, rejects existing destination even after a race
         return result
