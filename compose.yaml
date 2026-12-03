@@ -1,0 +1,16 @@
+services:
+  console:
+    build: .
+    entrypoint: ["python", "/app/console_app.py", "--db", "/data/deadman.sqlite3"]
+    command: ["serve", "--key-file", "/data/admin.key", "--container-listen"]
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - deadman_data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  deadman_data:

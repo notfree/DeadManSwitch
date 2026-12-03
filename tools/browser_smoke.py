@@ -1,0 +1,111 @@
+"""Run the real dashboard through bundled ChromeDriver on the CI runner."""
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from deadman import init
+
+DRIVER_PORT = 9515
+
+
+def call(method, target, params=None):
+    conn = http.client.HTTPConnection("127.0.0.1", DRIVER_PORT, timeout=8)
+    try:
+        conn.request(method, target, json.dumps(params) if params is not None else None,
+                     {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        result = json.loads(response.read())
+        if response.status >= 400:
+            raise AssertionError(f"Browser operation failed: {result}")
+        return result["value"]
+    finally:
+        conn.close()
+
+
+def exercise(url, key, width, height):
+    caps = {"capabilities": {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": {
+        "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage"],
+    }}}}
+    session = call("POST", "/session", caps)["sessionId"]
+    route = "/session/" + session
+    try:
+        call("POST", route + "/window/rect", {"width": width, "height": height})
+        call("POST", route + "/goog/cdp/execute", {
+            "cmd": "Emulation.setDeviceMetricsOverride",
+            "params": {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": width < 500},
+        })
+        call("POST", route + "/url", {"url": url})
+
+        def control(selector, suffix, args):
+            element = call("POST", route + "/element", {"using": "css selector", "value": selector})
+            call("POST", route + "/element/" + element["element-6066-11e4-a52e-4f735466cecf"] + suffix, args)
+
+        def text():
+            return call("POST", route + "/execute/sync",
+                        {"script": "return document.querySelector('main').innerText", "args": []})
+
+        assert "Sign in" in text()
+        control("#key", "/value", {"text": key})
+        control("form.signin button", "/click", {})
+        assert "Arm timer" in text()
+        control("button[value=arm]", "/click", {})
+        assert "Check in now" in text()
+        control("button[value=check-in]", "/click", {})
+        assert "checked in" in text()
+        control("button[value=pause]", "/click", {})
+        assert "The timer is off" in text()
+        assert call("POST", route + "/execute/sync", {
+            "script": "return document.documentElement.scrollWidth <= window.innerWidth", "args": [],
+        })
+        control("button[value=logout]", "/click", {})
+        assert "Sign in" in text()
+    finally:
+        call("DELETE", route)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        db, keyfile = root / "browser.sqlite3", root / "admin.key"
+        init(db, 60, 5, int(time.time()))
+        key = secrets.token_urlsafe(36)
+        fd = os.open(keyfile, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(key)
+        driver = subprocess.Popen(["chromedriver", f"--port={DRIVER_PORT}"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        server = subprocess.Popen([sys.executable, "console_app.py", "--db", str(db), "serve",
+                                   "--key-file", str(keyfile), "--port", "0"],
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            line = server.stdout.readline().strip()
+            assert line.startswith("Local console: "), "Local console did not start"
+            url = line.split()[-1]
+            for _ in range(40):
+                try:
+                    call("GET", "/status")
+                    break
+                except OSError:
+                    time.sleep(.1)
+            else:
+                raise AssertionError("ChromeDriver did not start")
+            exercise(url, key, 390, 844)
+            exercise(url, key, 1200, 860)
+            print("Browser sign-in, arm, check-in, pause and sign-out passed.")
+        finally:
+            server.terminate()
+            driver.terminate()
+            server.wait(timeout=5)
+            driver.wait(timeout=5)
+            server.stdout.close()
+
+
+if __name__ == "__main__":
+    main()

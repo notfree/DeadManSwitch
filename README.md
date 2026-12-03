@@ -1,6 +1,29 @@
 # Dead Man Switch
 
-Local prototype for missed check-ins. **It never sends email, calls webhooks, reads secrets, publishes data, or deletes anything.** No third-party Python dependencies, no network listener. Python 3.10+.
+Local prototype for missed check-ins. **It never sends email, calls webhooks, reads secrets, publishes data, or deletes anything.** No third-party Python dependencies. The optional operator console listens on localhost only by default. Python 3.10+.
+
+## Local browser console
+
+A single-operator dashboard with admin-key login, automatic monitoring, arm/check-in/pause/reset controls, and a recent-event journal. It is for local use and simulation only, not a public web service. Check-ins can be made from the browser or the original CLI.
+
+```sh
+python3 deadman.py --db operator.sqlite3 init --interval 60 --grace 30
+python3 console_app.py keygen --out admin.key
+python3 console_app.py --db operator.sqlite3 serve --key-file admin.key
+```
+
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) and sign in with the generated key. On Windows, replace `python3` with `py -3`. Keep the key private. If a CLI watcher is running, stop it before starting the console. The console keeps watching while its server process runs, even after the browser is closed. Refresh the page to see changes. After a clock fault, inspect the clock and database and restart the console before rearming.
+
+To run locally in Docker Compose:
+
+```sh
+docker compose build
+docker compose run --rm --entrypoint python console /app/deadman.py --db /data/deadman.sqlite3 init --interval 60 --grace 30
+docker compose run --rm console keygen --out /data/admin.key
+docker compose up -d
+```
+
+The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the first two setup commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
 
 ## Run the demo in one command
 

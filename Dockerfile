@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 WORKDIR /app
-COPY deadman.py /app/deadman.py
+COPY deadman.py console_app.py /app/
 RUN mkdir /data && chown 65532:65532 /data
 USER 65532:65532
 ENTRYPOINT ["python", "/app/deadman.py", "--db", "/data/deadman.sqlite3"]
