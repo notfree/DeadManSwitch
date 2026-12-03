@@ -39,8 +39,6 @@ jobs:
           docker run --rm --network none -v "$vol:/data" --entrypoint python deadman-ci /app/deadman.py --db /data/recovered.sqlite3 restore --from /data/snapshot.sqlite3
           run events | python3 -c 'import json,sys; events=json.load(sys.stdin); assert sum(e["kind"] == "would_notify" for e in events) == 1'
 
-      - name: Exercise console in Chrome
-        run: python3 tools/browser_smoke.py
       - name: Start packaged console and use its local sign-in
         shell: bash
         run: |
@@ -51,10 +49,13 @@ jobs:
           key="$(docker compose run --rm console keygen --out /data/admin.key)"
           docker compose up -d
           base=http://127.0.0.1:8765
-          curl -fsS --retry 10 --retry-connrefused "$base/" | grep -q 'Sign in'
+          curl -fsS --retry 5 --retry-delay 1 --retry-connrefused "$base/" | grep -o 'Sign in'
           jar="$(mktemp)"
           curl -fsS -c "$jar" -H "Origin: $base" --data-urlencode "key=$key" "$base/login"
-          curl -fsS -b "$jar" "$base/" | grep -q 'Arm timer'
+          curl -fsS -b "$jar" "$base/" | grep -o 'Arm timer'
+
+      - name: Exercise console in Chrome
+        run: python3 tools/browser_smoke.py
 
   windows:
     runs-on: windows-2025

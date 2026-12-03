@@ -16,7 +16,7 @@ DRIVER_PORT = 9515
 
 
 def call(method, target, params=None):
-    conn = http.client.HTTPConnection("127.0.0.1", DRIVER_PORT, timeout=8)
+    conn = http.client.HTTPConnection("127.0.0.1", DRIVER_PORT, timeout=40)
     try:
         conn.request(method, target, json.dumps(params) if params is not None else None,
                      {"Content-Type": "application/json"})
@@ -31,7 +31,8 @@ def call(method, target, params=None):
 
 def exercise(url, key, width, height):
     caps = {"capabilities": {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": {
-        "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage"],
+        "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
+                 "--disable-background-networking", "--disable-default-apps"],
     }}}}
     session = call("POST", "/session", caps)["sessionId"]
     route = "/session/" + session
