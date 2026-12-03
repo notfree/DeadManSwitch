@@ -160,6 +160,27 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(states, ["armed", "grace", "armed", "grace", "simulated"])
         self.assertEqual(sum(e["kind"] == "would_notify" for e in self.op("events")), 1)
 
+    def test_watch_restart_grants_full_grace_before_simulating(self):
+        self.op("arm")
+        self.op("tick", 110)
+        deadlines = []
+        def sleep(_):
+            deadlines.append(self.op("status")["grace_ends"])
+            self.assertNotIn("would_notify", [e["kind"] for e in self.op("events")])
+        states = self.run_watch([(500, 1), (504, 5), (505, 6)], sleep)
+        self.assertEqual(states, ["grace", "simulated"])
+        self.assertEqual(deadlines, [505, 505])
+        self.assertEqual([e["kind"] for e in self.op("events")], [
+            "initialized", "armed", "grace_started", "grace_restarted", "would_notify",
+        ])
+
+    def test_watch_restart_does_not_reopen_completed_simulation(self):
+        self.op("arm")
+        self.op("tick", 110)
+        self.op("tick", 115)
+        self.assertEqual(self.run_watch([(500, 1)]), ["simulated"])
+        self.assertEqual(sum(e["kind"] == "would_notify" for e in self.op("events")), 1)
+
     def test_watch_pauses_after_forward_jump_during_grace(self):
         self.op("arm")
         with self.assertRaisesRegex(StateError, "jumped forward"):

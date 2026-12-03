@@ -94,10 +94,13 @@ def operate(path, command, now):
             state, deadline, grace_ends, event = "paused", None, None, "clock_jump_paused"
         elif command == "reset" and state == "simulated":
             state, deadline, grace_ends, event = "paused", None, None, "reset"
-        elif command == "tick":
+        elif command in ("tick", "watch-start"):
             if state == "armed" and now >= deadline:
                 # A long shutdown never skips the grace period.
                 state, grace_ends, event = "grace", now + row["grace_seconds"], "grace_started"
+            elif state == "grace" and command == "watch-start":
+                # Downtime is not observed grace; give recovery a full window.
+                grace_ends, event = now + row["grace_seconds"], "grace_restarted"
             elif state == "grace" and now >= grace_ends:
                 state, event = "simulated", "would_notify"
         else:
@@ -180,7 +183,7 @@ def watch(path, poll, emit, *, wall_clock=time.time, monotonic_clock=time.monoto
                 if result["state"] != previous_state:
                     emit(result)
                 raise StateError("clock jumped forward; watch stopped, run status before rearming")
-        current = operate(path, "tick", int(wall))
+        current = operate(path, "watch-start" if previous_sample is None else "tick", int(wall))
         if current["state"] != previous_state:
             emit(current)
             previous_state = current["state"]
