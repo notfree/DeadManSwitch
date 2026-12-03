@@ -12,7 +12,7 @@ python3 console_app.py keygen --out admin.key
 python3 console_app.py --db operator.sqlite3 serve --key-file admin.key
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765) and sign in with the generated key. On Windows, replace `python3` with `py -3`. Keep the key private. If a CLI watcher is running, stop it before starting the console. The console keeps watching while its server process runs, even after the browser is closed. Refresh the page to see changes. After a clock fault, inspect the clock and database and restart the console before rearming.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) and sign in with the generated key. On Windows, replace `python3` with `py -3`. Keep the key private. If a CLI watcher is running, stop it before starting the console. The console keeps watching while its server process runs, even after the browser is closed. Refresh the page to see changes. The simulated alert outbox shows the latest 15 completed simulations, each with a local incident ID and timestamp. Records survive a reset or restart and are never sent. After a clock fault, inspect the clock and database and restart the console before rearming.
 
 To run locally in Docker Compose:
 

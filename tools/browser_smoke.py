@@ -67,6 +67,7 @@ def exercise(url, key, width, height):
         }) == len(key)
         control("form.signin button", "/click", {})
         expect_text("Arm timer")
+        expect_text("No simulated alerts yet.")
         control("button[value=arm]", "/click", {})
         expect_text("Check in now")
         control("button[value=check-in]", "/click", {})

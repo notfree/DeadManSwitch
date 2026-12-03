@@ -144,7 +144,7 @@ class Console(ThreadingHTTPServer):
         with self.auth_lock:
             self.sessions.pop(token, None)
 
-    def state_and_events(self):
+    def state_and_activity(self):
         """Show a bounded snapshot without taking the writer reservation."""
         uri = self.path.as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
@@ -154,7 +154,11 @@ class Console(ThreadingHTTPServer):
             if not row:
                 raise StateError("No switch is initialized")
             entries = db.execute("SELECT at, kind FROM events ORDER BY id DESC LIMIT 15").fetchall()
-            return (*row, entries)
+            # The completed-transition event is the dry-run outbox record.
+            # Derive it in the same read snapshot; no second write or sender.
+            notices = db.execute("""SELECT id, at FROM events WHERE kind='would_notify'
+                                    ORDER BY id DESC LIMIT 15""").fetchall()
+            return (*row, entries, notices)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -218,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
         if not csrf:
             return self.signin()
         try:
-            state, deadline, grace, entries = self.server.state_and_events()
+            state, deadline, grace, entries, notices = self.server.state_and_activity()
             name, detail = STATES[state]
             blocked = self.server.watch_error
             controls = ACTIONS[state] if not blocked else ([("pause", "Pause timer")] if state in ("armed", "grace") else [])
@@ -226,10 +230,18 @@ class Handler(BaseHTTPRequestHandler):
             buttons += self.button(csrf, "logout", "Sign out")
             journal = "".join(f"<li><time>{escape(utc(at))}</time> · {escape(kind.replace('_', ' '))}</li>"
                               for at, kind in entries)
+            outbox = ("<ul>" + "".join(
+                f"<li>Incident #{event_id} · <time>{escape(utc(at))}</time> · "
+                "<strong>Simulated only</strong> (not sent)</li>"
+                for event_id, at in notices
+            ) + "</ul>") if notices else "<p>No simulated alerts yet.</p>"
             warning = f'<p class="warning">Watcher stopped: {escape(blocked)}. Inspect the clock or database, then restart.</p>' if blocked else ""
             self.respond(200, f'<section class="panel"><h2>{name}</h2><p>{detail}</p>{warning}'
                          f'<dl><dt>Deadline</dt><dd>{utc(deadline)}</dd><dt>Grace ends</dt><dd>{utc(grace)}</dd></dl>'
                          f'<div class="controls">{buttons}<a class="button" href="/">Refresh</a></div></section>'
+                         '<section class="panel"><h2>Simulated alert outbox</h2>'
+                         '<p>Up to 15 completed simulations. These records are never delivered.</p>'
+                         f'{outbox}</section>'
                          f'<section class="panel"><h2>Recent events</h2><ul>{journal}</ul></section>')
         except (StateError, sqlite3.Error, OSError, ValueError, KeyError, OverflowError):
             self.respond(503, '<p>Database is unavailable or invalid. Run the local doctor command.</p>')

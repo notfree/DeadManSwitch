@@ -63,6 +63,7 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("Sign in", public)
         self.assertNotIn("Recent events", public)
+        self.assertNotIn("Simulated alert outbox", public)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(request("GET", "/", to_host="example.invalid")[0], 400)
         self.assertEqual(request("POST", "/login", {"key": key},
@@ -78,6 +79,7 @@ class ConsoleTest(unittest.TestCase):
         code, _, panel = request("GET", "/", cookie=cookie)
         self.assertEqual(code, 200)
         self.assertIn("Arm timer", panel)
+        self.assertIn("No simulated alerts yet.", panel)
         csrf = re.search(r'name="csrf" value="([^"]+)"', panel)[1]
         self.assertEqual(post("arm", "wrong")[0], 403)
         self.assertEqual(post("arm", csrf)[0], 303)
@@ -95,10 +97,19 @@ class ConsoleTest(unittest.TestCase):
         else:
             self.fail("Automatic watcher did not record the simulated event")
         events = operate(db, "events", 0)
-        self.assertEqual(sum(x["kind"] == "would_notify" for x in events), 1)
+        records = [x for x in events if x["kind"] == "would_notify"]
+        self.assertEqual(len(records), 1)
+        incident = f'Incident #{records[0]["id"]} ·'
+        self.assertIn("Simulated only</strong> (not sent)", panel)
+        self.assertEqual(panel.count(incident), 1)
+        time.sleep(1.1)  # At least one more poll must not create another record.
+        self.assertEqual(request("GET", "/", cookie=cookie)[2].count("Simulated only</strong>"), 1)
+        self.assertEqual([x for x in operate(db, "events", 0) if x["kind"] == "would_notify"], records)
         self.assertIn("Nothing was sent.", panel)
         self.assertEqual(post("reset", csrf)[0], 303)
-        self.assertIn("Arm timer", request("GET", "/", cookie=cookie)[2])
+        reset_panel = request("GET", "/", cookie=cookie)[2]
+        self.assertIn("Arm timer", reset_panel)
+        self.assertEqual(reset_panel.count(incident), 1)
         self.assertEqual(post("logout", csrf)[0], 303)
         self.assertIn("Sign in", request("GET", "/", cookie=cookie)[2])
         self.assertEqual(post("arm", csrf)[0], 403)
