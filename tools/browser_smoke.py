@@ -11,6 +11,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from deadman import init
+from owner_totp import code_for_counter, enroll, read_seed
 
 DRIVER_PORT = 9515
 
@@ -29,7 +30,7 @@ def call(method, target, params=None):
         conn.close()
 
 
-def exercise(url, key, width, height):
+def exercise(url, key, width, height, seed=None):
     caps = {"capabilities": {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": {
         "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
                  "--disable-background-networking", "--disable-default-apps"],
@@ -65,6 +66,10 @@ def exercise(url, key, width, height):
         assert call("POST", route + "/execute/sync", {
             "script": "return document.querySelector('#key').value.length", "args": [],
         }) == len(key)
+        if seed is not None:
+            expect_text("Authenticator code")
+            otp = code_for_counter(seed, int(time.time()) // 30)
+            control("#otp", "/value", {"text": otp})
         control("form.signin button", "/click", {})
         expect_text("Arm timer")
         expect_text("No simulated alerts yet.")
@@ -97,7 +102,7 @@ def exercise(url, key, width, height):
         call("DELETE", route)
 
 
-def main():
+def run_at_size(width, height, *, mfa=False):
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
         db, keyfile = root / "browser.sqlite3", root / "admin.key"
@@ -111,10 +116,17 @@ def main():
         fd = os.open(keyfile, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="ascii") as f:
             f.write(key)
+        extra = []
+        seed = None
+        if mfa:
+            seedfile = root / "owner-totp.key"
+            enroll(seedfile)
+            seed = read_seed(seedfile)
+            extra = ["--totp-file", str(seedfile)]
         driver = subprocess.Popen(["chromedriver", f"--port={DRIVER_PORT}"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         server = subprocess.Popen([sys.executable, "console_app.py", "--db", str(db), "serve",
-                                   "--key-file", str(keyfile), "--switches-file", str(registry), "--port", "0"],
+                                   "--key-file", str(keyfile), "--switches-file", str(registry), "--port", "0", *extra],
                                   stdout=subprocess.PIPE, text=True)
         try:
             line = server.stdout.readline().strip()
@@ -128,9 +140,7 @@ def main():
                     time.sleep(.1)
             else:
                 raise AssertionError("ChromeDriver did not start")
-            exercise(url, key, 390, 844)
-            exercise(url, key, 1200, 860)
-            print("Browser sign-in, switch selection, arm, check-in, pause and sign-out passed.")
+            exercise(url, key, width, height, seed)
         finally:
             server.terminate()
             driver.terminate()
@@ -140,4 +150,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # A new database for each viewport prevents history from the mobile run
+    # from satisfying a desktop assertion before navigation completes.
+    run_at_size(390, 844)
+    run_at_size(1200, 860, mfa=True)
+    print("Browser sign-in (including TOTP), switch selection, arm, check-in, pause and sign-out passed.")

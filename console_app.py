@@ -21,6 +21,7 @@ import time
 from urllib.parse import parse_qs
 
 from deadman import StateError, doctor, is_halted, operate, poll_watch, watcher_lock
+from owner_totp import accept_once, enroll, read_seed
 
 
 STATES = {
@@ -147,10 +148,11 @@ class Console(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, address, switches, key):
+    def __init__(self, address, switches, key, totp_seed=None):
         super().__init__(address, Handler)
         self.switches = {switch.slug: switch for switch in switches}
         self.key = key
+        self.totp_seed = totp_seed
         self.sessions = {}
         self.failures = deque()
         self.auth_lock = threading.Lock()
@@ -170,14 +172,20 @@ class Console(ThreadingHTTPServer):
             switch.watch_error = str(exc)
             print(f"Watcher {switch.slug or 'primary'} stopped: {exc}", file=sys.stderr, flush=True)
 
-    def new_session(self, password):
+    def new_session(self, password, otp=""):
         with self.auth_lock:
             now = time.monotonic()
             while self.failures and now - self.failures[0] >= 60:
                 self.failures.popleft()
             if len(self.failures) >= 10:
                 return 429, None
-            if not hmac.compare_digest(self.key, password.encode("utf-8")):
+            correct = hmac.compare_digest(self.key, password.encode("utf-8"))
+            if correct and self.totp_seed is not None:
+                try:
+                    correct = accept_once(self.switches[""].path, self.totp_seed, otp, time.time())
+                except (sqlite3.Error, OSError):
+                    return 503, None
+            if not correct:
                 self.failures.append(now)
                 return 401, None
             self.failures.clear()
@@ -258,12 +266,15 @@ class Handler(BaseHTTPRequestHandler):
             return ""
 
     def signin(self, code=200, message=""):
+        otp = ('<label for="otp">Authenticator code</label>'
+               '<input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" '
+               'pattern="[0-9]{6}" maxlength="6" required>') if self.server.totp_seed is not None else ""
         self.respond(code, '<section class="panel"><h2>Sign in</h2>'
                      f'<p class="warning">{escape(message)}</p>'
                      '<form class="signin" method="post" action="/login">'
                      '<label for="key">Admin key</label>'
                      '<input type="password" id="key" name="key" autocomplete="current-password" required>'
-                     '<button>Open console</button></form></section>')
+                     f'{otp}<button>Open console</button></form></section>')
 
     def button(self, switch, csrf, value, label):
         return (f'<form method="post" action="{switch.prefix}/action"><input type="hidden" name="csrf" value="{csrf}">'
@@ -384,12 +395,18 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             return self.respond(400, "<p>Invalid form.</p>")
         if self.path == "/login":
-            code, token = self.server.new_session(fields.get("key", [""])[0])
+            key, *extra_keys = fields.get("key", [""])
+            otp, *extra_codes = fields.get("otp", [""])
+            if extra_keys or extra_codes:
+                return self.signin(400, "Expected one value per field.")
+            code, token = self.server.new_session(key, otp)
             if token:
                 self.server.revoke(self.token())
                 return self.respond(303, location="/", cookie=(
                     f"dms_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_TTL}"))
-            return self.signin(code, "Try again in a minute." if code == 429 else "Wrong admin key.")
+            message = ("Try again in a minute." if code == 429 else
+                       "Sign-in storage is unavailable." if code == 503 else "Invalid sign-in credentials.")
+            return self.signin(code, message)
         current_token = self.token()
         csrf = self.server.session(current_token)
         supplied = fields.get("csrf", [""])[0]
@@ -421,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def running_console(db, key, address, poll, *, checkin_key=None, switches=()):
+def running_console(db, key, address, poll, *, checkin_key=None, switches=(), totp_seed=None):
     """Validate independent databases and secrets before starting watchers."""
     switches = [LocalSwitch("", "Primary", Path(db), checkin_key), *switches]
     seen_ids, seen_paths, seen_files = set(), set(), set()
@@ -447,7 +464,7 @@ def running_console(db, key, address, poll, *, checkin_key=None, switches=()):
             report = doctor(source)
             if not report["ok"]:
                 raise StateError("; ".join(report["issues"]))
-        http = stack.enter_context(Console(address, switches, key))
+        http = stack.enter_context(Console(address, switches, key, totp_seed))
         workers = []
         try:
             for switch in switches:
@@ -467,12 +484,16 @@ def main(argv=None):
     cmd = p.add_subparsers(dest="command", required=True)
     gen = cmd.add_parser("keygen", help="create an admin key and show it once")
     gen.add_argument("--out", required=True)
+    totp = cmd.add_parser("totp-enroll", help="generate a private owner authenticator seed")
+    totp.add_argument("--out", required=True)
     serve = cmd.add_parser("serve", help="run the local browser console and watcher")
     serve.add_argument("--key-file", required=True)
     serve.add_argument("--check-in-key-file", default=os.environ.get("DMS_CHECKIN_KEY_FILE"),
                        help="enable the local machine check-in endpoint with this separate key")
     serve.add_argument("--switches-file", default=os.environ.get("DMS_SWITCHES_FILE"),
                        help="JSON registry of additional local switches")
+    serve.add_argument("--totp-file", default=os.environ.get("DMS_TOTP_FILE"),
+                       help="require an authenticator code in addition to the owner key")
     serve.add_argument("--port", default=8765, type=int)
     serve.add_argument("--poll", default=1, type=int, choices=range(1, 61), metavar="{1..60}")
     serve.add_argument("--container-listen", action="store_true",
@@ -482,11 +503,15 @@ def main(argv=None):
         if a.command == "keygen":
             print(make_key(a.out))
             return 0
+        if a.command == "totp-enroll":
+            print(enroll(a.out))
+            return 0
         bind = "0.0.0.0" if a.container_listen else "127.0.0.1"
         checkin_key = read_key(a.check_in_key_file) if a.check_in_key_file else None
         switches = read_switches(a.switches_file) if a.switches_file else []
+        totp_seed = read_seed(a.totp_file) if a.totp_file else None
         with running_console(a.db, read_key(a.key_file), (bind, a.port), a.poll,
-                             checkin_key=checkin_key, switches=switches) as http:
+                             checkin_key=checkin_key, switches=switches, totp_seed=totp_seed) as http:
             print(f"Local console: http://127.0.0.1:{http.server_port}", flush=True)
             http.serve_forever()
         return 0

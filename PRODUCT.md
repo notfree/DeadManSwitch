@@ -6,7 +6,7 @@ The product is a private, resilient service for scheduled check-ins and controll
 | --- | --- | --- |
 | Operator controls | Check in, arm, pause, configurable interval and grace, explicit rearming, safety halt | Independent local switches with browser and CLI controls. Halt survives restart and clears timers. Clearing halt never rearms. |
 | Multiple users and switches | Isolated tenants, multiple named switches, roles, scoped API tokens, cron schedules and heartbeat pings | Up to 17 durable named local switches under one owner, with distinct scoped machine keys. No tenant accounts, roles or cron yet. |
-| Auth and recovery | OIDC, WebAuthn and TOTP, configurable factor combinations, recovery and revocation | Local admin key, bounded sessions, CSRF prevention. Not MFA or a tenant boundary. |
+| Auth and recovery | OIDC, WebAuthn and TOTP, configurable factor combinations, recovery and revocation | Local admin key plus optional RFC 6238 TOTP with replay protection, bounded sessions and CSRF prevention. No WebAuthn, OIDC or tenant boundary. |
 | Retro-BBS entry points | Accessible terminal-style web app, keyboard controls, HTTPS and optional SSH | Local browser console and CLI; no public TLS or SSH BBS service. Do not use plaintext Telnet. |
 | Trigger payloads | User-encrypted text, files and JSON, quota enforcement | Not implemented. Execution of user scripts is not part of the local simulator. |
 | Notification delivery | PGP email, Telegram, Matrix, Signal, SFTP, IPFS, webhooks and paper escrow; parallel delivery, per-channel receipts and bounded retries | Durable dry-run history only. No outbound messages or publication. |

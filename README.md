@@ -31,6 +31,24 @@ The host port is published only on 127.0.0.1; the database and key persist in a 
 
 Use **Timer settings** while paused to change the interval and grace period without resetting the database. **Emergency halt** cancels pending timers and blocks arming. It persists across restarts and backups without deleting anything. **Clear halt** returns to paused, not armed. The equivalent CLI commands are `configure --interval 60 --grace 30`, `halt`, and `clear-halt`.
 
+### Optional owner TOTP
+
+On a trusted terminal, run `python3 console_app.py totp-enroll --out owner-totp.key`,
+then add the printed Base32 seed manually to your authenticator (time based, six digits,
+30 seconds, SHA-1). Start the console with `--totp-file owner-totp.key`. Login requires
+both the existing admin key and a fresh code. Accepted codes cannot be reused, even
+after restart. The current and previous time steps are accepted; keep the server clock
+in sync. A new login immediately after logout may require waiting for the next code.
+
+In Compose, run `docker compose run --rm console totp-enroll --out /data/owner-totp.key`
+and use `DMS_TOTP_FILE=/data/owner-totp.key docker compose up -d`. Save the setting for
+subsequent recreations. Store the seed offline, never in Git or shared terminal logs.
+If the authenticator is lost, use physical or authenticated SSH access to enroll a new
+seed file without overwriting the old one and point the service at the new file.
+Restore a backup only with a rotated seed if replay protection might have rolled back.
+Use the browser over loopback or an encrypted private tunnel, not plain LAN HTTP.
+This is a single-owner second factor, not WebAuthn, OIDC, or tenant authentication.
+
 ### Multiple switches under one owner
 
 Your original database and URL stay unchanged. Initialize each extra switch in a separate database, and use a unique, optional key file for each machine that needs to check in:
