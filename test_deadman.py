@@ -309,6 +309,41 @@ class MonitorTest(unittest.TestCase):
         events = operate(path, "events", 100)
         self.assertEqual(sum(e["kind"] == "would_notify" for e in events), 1)
 
+    def test_demo_cli_is_deterministic_and_leaves_existing_databases_untouched(self):
+        cli = Path(__file__).resolve().with_name("deadman.py")
+        cwd = self.path.parent
+        default_db = cwd / "deadman.sqlite3"
+        default_db.write_bytes(b"existing default file")
+        controlled_temp = cwd / "disposable"
+        controlled_temp.mkdir()
+        unchanged = self.path.read_bytes()
+        env = dict(os.environ, TMPDIR=str(controlled_temp), TMP=str(controlled_temp),
+                   TEMP=str(controlled_temp))
+
+        def run(*args):
+            result = subprocess.run([sys.executable, str(cli), *args, "demo"],
+                                    cwd=cwd, env=env, check=True, capture_output=True,
+                                    text=True, timeout=10)
+            return json.loads(result.stdout)
+
+        standard = run()
+        explicit = run("--db", str(self.path))
+        self.assertEqual(standard, explicit)
+        missing_db = cwd / "must-not-be-created.db"
+        self.assertEqual(run("--db", str(missing_db)), standard)
+        self.assertFalse(missing_db.exists())
+        self.assertEqual(self.path.read_bytes(), unchanged)
+        self.assertEqual(default_db.read_bytes(), b"existing default file")
+        self.assertEqual(list(controlled_temp.iterdir()), [])
+        self.assertEqual(standard["simulated_notifications"], 1)
+        self.assertEqual(standard["real_notifications"], 0)
+        self.assertEqual(standard["events"], [
+            "initialized", "armed", "checked_in", "grace_started", "would_notify",
+        ])
+        self.assertEqual([x["state"] for x in standard["timeline"]],
+                         ["paused", "armed", "armed", "armed", "grace", "grace",
+                          "simulated", "simulated"])
+
     def test_cli(self):
         path = self.path.with_name("cli.db")
         cli = Path(__file__).with_name("deadman.py")

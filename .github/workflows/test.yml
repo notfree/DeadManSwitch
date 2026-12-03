@@ -24,6 +24,8 @@ jobs:
         shell: bash
         run: |
           docker build -t deadman-ci .
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 deadman-ci demo |
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["simulated_notifications"] == 1 and d["real_notifications"] == 0'
           vol="$(docker volume create)"
           trap 'docker volume rm "$vol"' EXIT
           run() {

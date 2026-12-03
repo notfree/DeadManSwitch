@@ -2,7 +2,30 @@
 
 Local prototype for missed check-ins. **It never sends email, calls webhooks, reads secrets, publishes data, or deletes anything.** No third-party Python dependencies, no network listener. Python 3.10+.
 
-## Try it safely
+## Run the demo in one command
+
+On Linux or macOS:
+
+```sh
+python3 deadman.py demo
+```
+
+On Windows:
+
+```powershell
+py -3 deadman.py demo
+```
+
+In the optional Docker image, with networking disabled and no database volume:
+
+```sh
+docker build -t deadman-switch:local .
+docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 deadman-switch:local demo
+```
+
+The demo prints a JSON timeline for an on-time check-in, a later missed deadline, the grace period, and exactly one simulated notification. It uses a fake clock, runs without waiting for the timers, and removes its private temporary database on normal exit. It ignores any `--db` value and never reads or modifies an existing database.
+
+## Try it manually
 
 Run from this directory in a terminal. This short demo uses a fresh database called `demo.sqlite3`:
 

@@ -301,11 +301,42 @@ def doctor(path):
     return report
 
 
+def demo():
+    """Exercise the real state machine in a disposable database with a fake clock."""
+    timeline = []
+    with tempfile.TemporaryDirectory(prefix="deadman-demo-") as directory:
+        path = Path(directory) / "demo.sqlite3"
+        init(path, interval=10, grace=5, now=100)
+        actions = [
+            ("initialized", "status", 100, "paused"),
+            ("armed", "arm", 100, "armed"),
+            ("on_time_check_in", "check-in", 108, "armed"),
+            ("original_deadline_passed", "tick", 110, "armed"),
+            ("missed_renewed_deadline", "tick", 118, "grace"),
+            ("still_in_grace", "tick", 122, "grace"),
+            ("simulated_notification", "tick", 123, "simulated"),
+            ("repeat_tick_no_duplicate", "tick", 124, "simulated"),
+        ]
+        for step, command, at, expected in actions:
+            row = operate(path, command, at)
+            if row["state"] != expected:
+                raise StateError(f"demo reached an unexpected state at {step}")
+            timeline.append({"step": step, "t_seconds": at - 100, "state": row["state"]})
+        events = [event["kind"] for event in operate(path, "events", 124)]
+        if events.count("would_notify") != 1:
+            raise StateError("demo did not record exactly one simulated notification")
+    return {
+        "mode": "simulation", "timeline": timeline, "events": events,
+        "simulated_notifications": 1, "real_notifications": 0,
+    }
+
+
 def main(argv=None):
     """Run a command with JSON output and an actionable nonzero error status."""
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--db", default="deadman.sqlite3", help="path to local SQLite database")
     cmd = p.add_subparsers(dest="command", required=True)
+    cmd.add_parser("demo", help="run a disposable simulation; ignores --db")
     ip = cmd.add_parser("init")
     ip.add_argument("--interval", type=int, required=True, help="time between check-ins in seconds")
     ip.add_argument("--grace", type=int, required=True, help="grace duration in seconds")
@@ -319,7 +350,9 @@ def main(argv=None):
     wp.add_argument("--poll", type=int, default=5, help="poll interval in seconds (1–3600)")
     a = p.parse_args(argv)
     try:
-        if a.command == "init":
+        if a.command == "demo":
+            out = demo()
+        elif a.command == "init":
             init(a.db, a.interval, a.grace, int(time.time()))
             out = operate(a.db, "status", int(time.time()))
         elif a.command == "doctor":
