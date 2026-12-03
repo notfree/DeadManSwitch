@@ -51,21 +51,32 @@ def exercise(url, key, width, height):
             return call("POST", route + "/execute/sync",
                         {"script": "return document.querySelector('main').innerText", "args": []})
 
-        assert "Sign in" in text()
+        def expect_text(value):
+            for _ in range(30):
+                current = text()
+                if value in current:
+                    return
+                time.sleep(.1)
+            raise AssertionError(f"Expected {value!r}; visible console text: {current!r}")
+
+        expect_text("Sign in")
         control("#key", "/value", {"text": key})
+        assert call("POST", route + "/execute/sync", {
+            "script": "return document.querySelector('#key').value.length", "args": [],
+        }) == len(key)
         control("form.signin button", "/click", {})
-        assert "Arm timer" in text()
+        expect_text("Arm timer")
         control("button[value=arm]", "/click", {})
-        assert "Check in now" in text()
+        expect_text("Check in now")
         control("button[value=check-in]", "/click", {})
-        assert "checked in" in text()
+        expect_text("checked in")
         control("button[value=pause]", "/click", {})
-        assert "The timer is off" in text()
+        expect_text("The timer is off")
         assert call("POST", route + "/execute/sync", {
             "script": "return document.documentElement.scrollWidth <= window.innerWidth", "args": [],
         })
         control("button[value=logout]", "/click", {})
-        assert "Sign in" in text()
+        expect_text("Sign in")
     finally:
         call("DELETE", route)
 

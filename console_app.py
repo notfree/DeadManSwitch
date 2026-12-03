@@ -236,7 +236,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         host = self.host()
-        if not host or self.headers.get_all("Origin", []) != [f"http://{host}"]:
+        origins = self.headers.get_all("Origin", [])
+        same_origin = origins == [f"http://{host}"]
+        # Some browsers omit Origin on same-origin navigations. Fetch Metadata
+        # is browser-controlled; neither cross-site nor same-site qualifies.
+        if origins in ([], ["null"]):
+            same_origin = self.headers.get_all("Sec-Fetch-Site", []) == ["same-origin"]
+        if not host or not same_origin:
             return self.respond(403, "<p>Request did not come from this console.</p>")
         if self.path not in ("/login", "/action"):
             return self.respond(404, "<p>Not found.</p>")

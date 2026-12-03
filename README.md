@@ -23,7 +23,7 @@ docker compose run --rm console keygen --out /data/admin.key
 docker compose up -d
 ```
 
-The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the first two setup commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
+The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the init and keygen commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
 
 ## Run the demo in one command
 
