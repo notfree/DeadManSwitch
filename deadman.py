@@ -1,5 +1,6 @@
 """Local-only check-in monitor. It never sends or releases anything."""
 import argparse
+import errno
 import json
 import os
 import sqlite3
@@ -165,11 +166,48 @@ def restore(path, destination, now):
     return copy_database(path, destination, restored_at=now)
 
 
+@contextmanager
+def watcher_lock(path):
+    """Let the OS release this database's watcher lock when its process exits."""
+    source = Path(path).resolve()
+    if not source.is_file():
+        raise StateError("database not found; run init first")
+    lock_path = source.with_name(source.name + ".watch.lock")
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise StateError("watcher lock path is not a regular file")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            elif os.name == "posix":
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                raise StateError("watcher locking is unsupported on this platform")
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise StateError("another watcher is already running for this database") from exc
+        yield source
+    finally:
+        os.close(fd)
+        # Keep the inode at a stable path. Unlinking it can split competing locks.
+
+
 def watch(path, poll, emit, *, wall_clock=time.time, monotonic_clock=time.monotonic,
           sleep=time.sleep):
-    """Poll until completion, preferring a stop to an expiry on a clock jump."""
+    """Poll until completion; refuse a second watcher on the same database."""
     if not 1 <= poll <= 3600:
         raise StateError("poll must be from 1 to 3600 seconds")
+    with watcher_lock(path) as source:
+        poll_watch(source, poll, emit, wall_clock, monotonic_clock, sleep)
+
+
+def poll_watch(path, poll, emit, wall_clock, monotonic_clock, sleep):
+    """Poll under the watcher lock and stop safely if the clock jumps."""
     previous_state = None
     previous_sample = None
     while True:

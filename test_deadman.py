@@ -2,11 +2,13 @@
 import concurrent.futures
 import json
 import os
+import queue
 import sqlite3
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 from deadman import StateError, backup, doctor, init, operate, restore, watch
@@ -247,6 +249,51 @@ class MonitorTest(unittest.TestCase):
             self.run_watch([(110, 1), (108, 2)])
         self.assertEqual(self.op("status")["observed_at"], 110)
         self.assertEqual(self.op("events")[-1]["kind"], "grace_started")
+
+    def test_watch_process_lock_releases_on_termination_without_blocking_cli(self):
+        path = self.path.with_name("watch-lock.db")
+        cli = Path(__file__).with_name("deadman.py")
+        base = [sys.executable, str(cli), "--db", str(path)]
+
+        def run(*args, check=True):
+            return subprocess.run([*base, *args], check=check, capture_output=True,
+                                  text=True, timeout=10)
+
+        run("init", "--interval", "2", "--grace", "1")
+        proc = subprocess.Popen([*base, "watch", "--poll", "60"], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        lines = queue.Queue()
+        reader = threading.Thread(target=lambda: lines.put(proc.stdout.readline()), daemon=True)
+        try:
+            reader.start()
+            self.assertEqual(json.loads(lines.get(timeout=10))["state"], "paused")
+            duplicate = run("watch", "--poll", "1", check=False)
+            self.assertEqual(duplicate.returncode, 1)
+            self.assertIn("another watcher is already running", duplicate.stderr)
+            self.assertEqual(json.loads(run("status").stdout)["state"], "paused")
+            self.assertTrue(json.loads(run("doctor").stdout)["ok"])
+            run("arm")
+            run("check-in")
+            run("pause")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+            reader.join(timeout=10)
+            proc.stdout.close()
+            proc.stderr.close()
+        run("arm")
+        output = run("watch", "--poll", "1")
+        self.assertEqual(json.loads(output.stdout.splitlines()[-1])["state"], "simulated")
+        kinds = [e["kind"] for e in json.loads(run("events").stdout)]
+        self.assertEqual(kinds.count("would_notify"), 1)
+
+    def test_watch_missing_database_does_not_create_a_lock_file(self):
+        missing = self.path.with_name("missing.db")
+        before = set(self.path.parent.iterdir())
+        with self.assertRaisesRegex(StateError, "not found"):
+            watch(missing, 1, lambda _: None)
+        self.assertEqual(set(self.path.parent.iterdir()), before)
 
     def test_watch_cli_end_to_end(self):
         path = self.path.with_name("watch.db")
