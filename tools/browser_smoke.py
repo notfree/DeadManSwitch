@@ -68,6 +68,14 @@ def exercise(url, key, width, height):
         control("form.signin button", "/click", {})
         expect_text("Arm timer")
         expect_text("No simulated alerts yet.")
+        control('a[href="/switches/backup"]', "/click", {})
+        expect_text("Switch: Backup monitor")
+        control("button[value=arm]", "/click", {})
+        expect_text("Check in now")
+        control("button[value=pause]", "/click", {})
+        expect_text("The timer is off")
+        control('nav a[href="/"]', "/click", {})
+        expect_text("Switch: Primary")
         control("button[value=configure]", "/click", {})
         expect_text("timing configured")
         control("button[value=halt]", "/click", {})
@@ -94,6 +102,11 @@ def main():
         root = Path(d)
         db, keyfile = root / "browser.sqlite3", root / "admin.key"
         init(db, 60, 5, int(time.time()))
+        backup = root / "backup.sqlite3"
+        registry = root / "switches.json"
+        init(backup, 60, 5, int(time.time()))
+        registry.write_text(json.dumps([{"id":"backup", "label":"Backup monitor",
+                                         "database":backup.name}]), encoding="utf-8")
         key = secrets.token_urlsafe(36)
         fd = os.open(keyfile, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="ascii") as f:
@@ -101,7 +114,7 @@ def main():
         driver = subprocess.Popen(["chromedriver", f"--port={DRIVER_PORT}"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         server = subprocess.Popen([sys.executable, "console_app.py", "--db", str(db), "serve",
-                                   "--key-file", str(keyfile), "--port", "0"],
+                                   "--key-file", str(keyfile), "--switches-file", str(registry), "--port", "0"],
                                   stdout=subprocess.PIPE, text=True)
         try:
             line = server.stdout.readline().strip()
@@ -117,7 +130,7 @@ def main():
                 raise AssertionError("ChromeDriver did not start")
             exercise(url, key, 390, 844)
             exercise(url, key, 1200, 860)
-            print("Browser sign-in, arm, check-in, pause and sign-out passed.")
+            print("Browser sign-in, switch selection, arm, check-in, pause and sign-out passed.")
         finally:
             server.terminate()
             driver.terminate()

@@ -31,6 +31,32 @@ The host port is published only on 127.0.0.1; the database and key persist in a 
 
 Use **Timer settings** while paused to change the interval and grace period without resetting the database. **Emergency halt** cancels pending timers and blocks arming. It persists across restarts and backups without deleting anything. **Clear halt** returns to paused, not armed. The equivalent CLI commands are `configure --interval 60 --grace 30`, `halt`, and `clear-halt`.
 
+### Multiple switches under one owner
+
+Your original database and URL stay unchanged. Initialize each extra switch in a separate database, and use a unique, optional key file for each machine that needs to check in:
+
+```sh
+python3 deadman.py --db backup.sqlite3 init --interval 3600 --grace 600
+python3 console_app.py keygen --out backup-checkin.key
+```
+
+Save this manifest as `switches.json` beside the database and key. Paths are relative to the manifest unless absolute:
+
+```json
+[
+  {"id":"backup","label":"Backup monitor","database":"backup.sqlite3","check_in_key_file":"backup-checkin.key"}
+]
+```
+
+Add `--switches-file switches.json` to the console's `serve` command, or set
+`DMS_SWITCHES_FILE=/data/switches.json` in Compose with the manifest, initialized
+databases and private key files in the saved `/data` volume. Restart the console after
+editing the manifest. Up to 16 extra switches are supported. Sign in once, then use the
+**Switches** menu. Each has its own timer, history, halt and watcher. Machine check-ins
+for this example use `POST /switches/backup/v1/check-in`; the original
+`POST /v1/check-in` continues to target Primary. One key cannot be shared across
+switches. This is not multi-user SaaS: the owner can see and manage every enrolled switch.
+
 ### Machine check-ins (opt-in)
 
 Generate a separate credential with `console_app.py keygen --out checkin.key` and add

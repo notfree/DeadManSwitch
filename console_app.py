@@ -1,12 +1,14 @@
 """Authenticated local dashboard for the Dead Man Switch simulator."""
 import argparse
 from collections import deque
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from html import escape
 import hmac
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import re
@@ -89,31 +91,84 @@ def utc(value):
     return datetime.fromtimestamp(value, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+@dataclass
+class LocalSwitch:
+    slug: str
+    label: str
+    path: Path
+    checkin_key: bytes | None = field(default=None, repr=False)
+    watch_error: str | None = None
+
+    @property
+    def prefix(self):
+        return f"/switches/{self.slug}" if self.slug else ""
+
+    @property
+    def url(self):
+        return self.prefix or "/"
+
+
+SWITCH_ID = r"[a-z0-9][a-z0-9-]{0,31}"
+
+
+def read_switches(path):
+    """Read a bounded, operator-authored list of preinitialized switches."""
+    path = Path(path).resolve(strict=True)
+    with path.open("rb") as f:
+        raw = f.read(65537)
+    if len(raw) > 65536:
+        raise StateError("Switch registry is too large")
+    entries = json.loads(raw)
+    if not isinstance(entries, list) or len(entries) > 16:
+        raise StateError("Switch registry must be a list of up to 16 additional switches")
+    switches = []
+    for entry in entries:
+        keys = {"id", "label", "database", "check_in_key_file"}
+        if (not isinstance(entry, dict) or entry.keys() - keys or
+                not all(isinstance(value, str) and value for value in entry.values()) or
+                not {"id", "label", "database"} <= entry.keys()):
+            raise StateError("Each switch needs id, label and database; check_in_key_file is optional")
+        slug, label = entry["id"], entry["label"]
+        if not re.fullmatch(SWITCH_ID, slug) or not label.isprintable() or len(label) > 64:
+            raise StateError("Invalid switch ID or label")
+        keyfile = entry.get("check_in_key_file")
+        switches.append(LocalSwitch(slug, label, path.parent / entry["database"],
+                                    read_key(path.parent / keyfile) if keyfile else None))
+    return switches
+
+
+def switch_csrf(secret, switch):
+    """Bind a form to the selected switch without changing owner sessions."""
+    return hmac.new(secret.encode("ascii"), switch.slug.encode("ascii"), "sha256").hexdigest()
+
+
 class Console(ThreadingHTTPServer):
-    """Own one local watcher and bounded, in-memory sessions."""
+    """Own a bounded set of local watchers and in-memory owner sessions."""
 
     daemon_threads = True
 
-    def __init__(self, address, path, key, checkin_key=None):
+    def __init__(self, address, switches, key):
         super().__init__(address, Handler)
-        self.path = path
+        self.switches = {switch.slug: switch for switch in switches}
         self.key = key
-        self.checkin_key = checkin_key
         self.sessions = {}
         self.failures = deque()
         self.auth_lock = threading.Lock()
         self.stopping = threading.Event()
-        self.watch_error = None
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
 
-    def watch_loop(self, poll):
-        """Keep polling after a simulated incident, so reset works from the browser."""
+    @property
+    def checkin_key(self):
+        return self.switches[""].checkin_key
+
+    def watch_loop(self, switch, poll):
+        """Keep polling after a simulated incident and isolate watcher errors."""
         try:
-            poll_watch(self.path, poll, lambda _: None, time.time, time.monotonic,
+            poll_watch(switch.path, poll, lambda _: None, time.time, time.monotonic,
                        self.stopping.wait, continuous=True, stop_requested=self.stopping.is_set)
         except (StateError, sqlite3.Error, OSError) as exc:
-            self.watch_error = str(exc)
-            print(f"Watcher stopped: {exc}", file=sys.stderr, flush=True)
+            switch.watch_error = str(exc)
+            print(f"Watcher {switch.slug or 'primary'} stopped: {exc}", file=sys.stderr, flush=True)
 
     def new_session(self, password):
         with self.auth_lock:
@@ -145,9 +200,9 @@ class Console(ThreadingHTTPServer):
         with self.auth_lock:
             self.sessions.pop(token, None)
 
-    def state_and_activity(self):
+    def state_and_activity(self, switch):
         """Show a bounded snapshot without taking the writer reservation."""
-        uri = self.path.as_uri() + "?mode=ro"
+        uri = switch.path.as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
@@ -210,23 +265,31 @@ class Handler(BaseHTTPRequestHandler):
                      '<input type="password" id="key" name="key" autocomplete="current-password" required>'
                      '<button>Open console</button></form></section>')
 
-    def button(self, csrf, value, label):
-        return (f'<form method="post" action="/action"><input type="hidden" name="csrf" value="{csrf}">'
+    def button(self, switch, csrf, value, label):
+        return (f'<form method="post" action="{switch.prefix}/action"><input type="hidden" name="csrf" value="{csrf}">'
                 f'<button name="action" value="{value}">{label}</button></form>')
+
+    def select_switch(self, primary_path, suffix):
+        if self.path == primary_path:
+            return self.server.switches[""]
+        match = re.fullmatch(r"/switches/(" + SWITCH_ID + ")" + re.escape(suffix), self.path)
+        return self.server.switches.get(match[1]) if match else None
 
     def do_GET(self):
         if not self.host():
             return self.respond(400, "<p>Use the configured local URL.</p>")
-        if self.path != "/":
+        switch = self.select_switch("/", "")
+        if switch is None:
             return self.respond(404, "<p>Not found.</p>")
         csrf = self.server.session(self.token())
         if not csrf:
             return self.signin()
+        csrf = switch_csrf(csrf, switch)
         try:
             state, deadline, grace, interval_seconds, grace_seconds, halted, entries, notices = (
-                self.server.state_and_activity())
+                self.server.state_and_activity(switch))
             name, detail = STATES[state]
-            blocked = self.server.watch_error
+            blocked = switch.watch_error
             controls = ACTIONS[state] if not blocked else ([("pause", "Pause timer")] if state in ("armed", "grace") else [])
             if halted:
                 name, detail = "Halted", "The timer is off and cannot be armed. Clearing the halt does not rearm it."
@@ -236,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
             settings = ""
             if state == "paused" and not halted and not blocked:
                 settings = (
-                    '<section class="panel"><h2>Timer settings</h2><form class="signin" method="post" action="/action">'
+                    f'<section class="panel"><h2>Timer settings</h2><form class="signin" method="post" action="{switch.prefix}/action">'
                     f'<input type="hidden" name="csrf" value="{csrf}">'
                     '<label for="interval">Check-in interval (seconds)</label>'
                     f'<input id="interval" name="interval" type="number" min="1" max="31536000" required value="{interval_seconds}">'
@@ -244,8 +307,8 @@ class Handler(BaseHTTPRequestHandler):
                     f'<input id="grace" name="grace" type="number" min="1" max="31536000" required value="{grace_seconds}">'
                     '<button name="action" value="configure">Save timing</button></form></section>'
                 )
-            buttons = "".join(self.button(csrf, *control) for control in controls)
-            buttons += self.button(csrf, "logout", "Sign out")
+            buttons = "".join(self.button(switch, csrf, *control) for control in controls)
+            buttons += self.button(switch, csrf, "logout", "Sign out")
             journal = "".join(f"<li><time>{escape(utc(at))}</time> · {escape(kind.replace('_', ' '))}</li>"
                               for at, kind in entries)
             outbox = ("<ul>" + "".join(
@@ -254,9 +317,16 @@ class Handler(BaseHTTPRequestHandler):
                 for event_id, at in notices
             ) + "</ul>") if notices else "<p>No simulated alerts yet.</p>"
             warning = f'<p class="warning">Watcher stopped: {escape(blocked)}. Inspect the clock or database, then restart.</p>' if blocked else ""
-            self.respond(200, f'<section class="panel"><h2>{name}</h2><p>{detail}</p>{warning}'
+            nav = ""
+            if len(self.server.switches) > 1:
+                links = "".join(
+                    f'<li><a href="{item.url}"' + (' aria-current="page"' if item is switch else '')
+                    + f'>{escape(item.label)}</a></li>' for item in self.server.switches.values())
+                nav = f'<nav aria-label="Switches"><h2>Switches</h2><ul>{links}</ul></nav>'
+            self.respond(200, nav + f'<section class="panel"><h2>{name}</h2>'
+                         f'<p>Switch: <strong>{escape(switch.label)}</strong></p><p>{detail}</p>{warning}'
                          f'<dl><dt>Deadline</dt><dd>{utc(deadline)}</dd><dt>Grace ends</dt><dd>{utc(grace)}</dd></dl>'
-                         f'<div class="controls">{buttons}<a class="button" href="/">Refresh</a></div></section>'
+                         f'<div class="controls">{buttons}<a class="button" href="{switch.url}">Refresh</a></div></section>'
                          f'{settings}'
                          '<section class="panel"><h2>Simulated alert outbox</h2>'
                          '<p>Up to 15 completed simulations. These records are never delivered.</p>'
@@ -265,9 +335,9 @@ class Handler(BaseHTTPRequestHandler):
         except (StateError, sqlite3.Error, OSError, ValueError, KeyError, OverflowError):
             self.respond(503, '<p>Database is unavailable or invalid. Run the local doctor command.</p>')
 
-    def api_check_in(self):
+    def api_check_in(self, switch):
         """Accept an opt-in bearer credential with check-in authority only."""
-        key = self.server.checkin_key
+        key = switch.checkin_key
         if key is None:
             return self.respond(404, "<p>Not found.</p>")
         auth = self.headers.get_all("Authorization", [])
@@ -277,10 +347,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403)
         if self.headers.get("Transfer-Encoding") or self.headers.get_all("Content-Length", []) not in ([], ["0"]):
             return self.respond(400)
-        if self.server.watch_error:
+        if switch.watch_error:
             return self.respond(503)
         try:
-            operate(self.server.path, "check-in", int(time.time()))
+            operate(switch.path, "check-in", int(time.time()))
         except StateError:
             return self.respond(409)
         except (sqlite3.Error, OSError):
@@ -288,8 +358,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.respond(204)
 
     def do_POST(self):
-        if self.path == "/v1/check-in":
-            return self.api_check_in()
+        machine = self.select_switch("/v1/check-in", "/v1/check-in")
+        if machine is not None:
+            return self.api_check_in(machine)
         host = self.host()
         origins = self.headers.get_all("Origin", [])
         same_origin = origins == [f"http://{host}"]
@@ -299,7 +370,8 @@ class Handler(BaseHTTPRequestHandler):
             same_origin = self.headers.get_all("Sec-Fetch-Site", []) == ["same-origin"]
         if not host or not same_origin:
             return self.respond(403, "<p>Request did not come from this console.</p>")
-        if self.path not in ("/login", "/action"):
+        switch = self.select_switch("/action", "/action")
+        if self.path != "/login" and switch is None:
             return self.respond(404, "<p>Not found.</p>")
         if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
             return self.respond(400, "<p>Expected a local form.</p>")
@@ -321,7 +393,7 @@ class Handler(BaseHTTPRequestHandler):
         current_token = self.token()
         csrf = self.server.session(current_token)
         supplied = fields.get("csrf", [""])[0]
-        if not csrf or not hmac.compare_digest(csrf.encode("ascii"), supplied.encode("utf-8")):
+        if not csrf or not hmac.compare_digest(switch_csrf(csrf, switch).encode("ascii"), supplied.encode("utf-8")):
             return self.respond(403, "<p>Sign in and use a form from this console.</p>")
         action = fields.get("action", [""])[0]
         if action == "logout":
@@ -330,8 +402,8 @@ class Handler(BaseHTTPRequestHandler):
                 "dms_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"))
         if action not in {"arm", "check-in", "pause", "reset", "halt", "clear-halt", "configure"}:
             return self.respond(400, "<p>Unknown action.</p>")
-        if self.server.watch_error and action not in {"pause", "halt"}:
-            return self.respond(409, '<p>Restart the watcher before trying this action.</p><a href="/">Back</a>')
+        if switch.watch_error and action not in {"pause", "halt"}:
+            return self.respond(409, f'<p>Restart the watcher before trying this action.</p><a href="{switch.url}">Back</a>')
         try:
             timing = {}
             if action == "configure":
@@ -340,30 +412,52 @@ class Handler(BaseHTTPRequestHandler):
                     if extra or not re.fullmatch(r"[0-9]{1,8}", value):
                         raise StateError("Enter whole seconds for both durations")
                     timing[name] = int(value)
-            operate(self.server.path, action, int(time.time()), **timing)
+            operate(switch.path, action, int(time.time()), **timing)
         except StateError as exc:
-            return self.respond(409, f'<p>{escape(str(exc))}</p><a href="/">Back</a>')
+            return self.respond(409, f'<p>{escape(str(exc))}</p><a href="{switch.url}">Back</a>')
         except (sqlite3.Error, OSError):
             return self.respond(503, '<p>Database unavailable. Run the local doctor command.</p>')
-        self.respond(303, location="/")
+        self.respond(303, location=switch.url)
 
 
 @contextmanager
-def running_console(db, key, address, poll, *, checkin_key=None):
-    """Wire the real watcher to the HTTP server and shut it down cleanly."""
-    if checkin_key is not None and hmac.compare_digest(key, checkin_key):
-        raise StateError("The check-in key must be different from the admin key")
-    with watcher_lock(db) as source:
-        report = doctor(source)
-        if not report["ok"]:
-            raise StateError("; ".join(report["issues"]))
-        with Console(address, source, key, checkin_key) as http:
-            worker = threading.Thread(target=http.watch_loop, args=(poll,), daemon=True)
-            worker.start()
-            try:
-                yield http
-            finally:
-                http.stopping.set()
+def running_console(db, key, address, poll, *, checkin_key=None, switches=()):
+    """Validate independent databases and secrets before starting watchers."""
+    switches = [LocalSwitch("", "Primary", Path(db), checkin_key), *switches]
+    seen_ids, seen_paths, seen_files = set(), set(), set()
+    keys = {key}
+    for switch in switches:
+        if switch.slug in seen_ids:
+            raise StateError("Duplicate switch ID")
+        seen_ids.add(switch.slug)
+        switch.path = switch.path.resolve(strict=True)
+        identity = switch.path.stat()
+        inode = (identity.st_dev, identity.st_ino)
+        if switch.path in seen_paths or (identity.st_ino and inode in seen_files):
+            raise StateError("Each switch must have a different database")
+        seen_paths.add(switch.path)
+        seen_files.add(inode)
+        if switch.checkin_key is not None:
+            if switch.checkin_key in keys:
+                raise StateError("Each check-in key must be different from the admin key and all other check-in keys")
+            keys.add(switch.checkin_key)
+    with ExitStack() as stack:
+        for switch in switches:
+            source = stack.enter_context(watcher_lock(switch.path))
+            report = doctor(source)
+            if not report["ok"]:
+                raise StateError("; ".join(report["issues"]))
+        http = stack.enter_context(Console(address, switches, key))
+        workers = []
+        try:
+            for switch in switches:
+                worker = threading.Thread(target=http.watch_loop, args=(switch, poll), daemon=True)
+                worker.start()
+                workers.append(worker)
+            yield http
+        finally:
+            http.stopping.set()
+            for worker in workers:
                 worker.join()
 
 
@@ -377,6 +471,8 @@ def main(argv=None):
     serve.add_argument("--key-file", required=True)
     serve.add_argument("--check-in-key-file", default=os.environ.get("DMS_CHECKIN_KEY_FILE"),
                        help="enable the local machine check-in endpoint with this separate key")
+    serve.add_argument("--switches-file", default=os.environ.get("DMS_SWITCHES_FILE"),
+                       help="JSON registry of additional local switches")
     serve.add_argument("--port", default=8765, type=int)
     serve.add_argument("--poll", default=1, type=int, choices=range(1, 61), metavar="{1..60}")
     serve.add_argument("--container-listen", action="store_true",
@@ -388,8 +484,9 @@ def main(argv=None):
             return 0
         bind = "0.0.0.0" if a.container_listen else "127.0.0.1"
         checkin_key = read_key(a.check_in_key_file) if a.check_in_key_file else None
+        switches = read_switches(a.switches_file) if a.switches_file else []
         with running_console(a.db, read_key(a.key_file), (bind, a.port), a.poll,
-                             checkin_key=checkin_key) as http:
+                             checkin_key=checkin_key, switches=switches) as http:
             print(f"Local console: http://127.0.0.1:{http.server_port}", flush=True)
             http.serve_forever()
         return 0
