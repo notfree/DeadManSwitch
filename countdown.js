@@ -25,7 +25,7 @@
       setText(display, end === null && sample.state !== "simulated" ? "--:--.---" :
         pad(Math.floor(ms / 3600000), 2) + ":" + pad(Math.floor(ms / 60000) % 60, 2) + ":" +
         pad(Math.floor(ms / 1000) % 60, 2) + "." + pad(ms % 1000, 3));
-      setText(utc, new Date(clock).toISOString());
+      setText(utc, new Date(clock).toISOString().slice(0, 19).replace("T", " ") + "Z");
       setText(sync, "Host NTP: " + sample.host_ntp);
       const labels = {armed: "Time until check-in is due", grace: "Grace period",
         paused: "Paused", simulated: "Sequence complete · nothing was sent"};
