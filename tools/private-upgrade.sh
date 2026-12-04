@@ -26,7 +26,9 @@ volume="${BASH_REMATCH[1]}"
 docker volume inspect "$volume" >/dev/null
 
 work="$(mktemp -d "$state_home/${release:0:12}.XXXXXXXX")"
-git archive "$release" | tar -x -C "$work"
+# The staging directory is private. Preserve tracked file modes inside it so
+# Docker's unprivileged runtime user can read the packaged Python/JS files.
+git archive "$release" | tar -x -p -f - -C "$work"
 for name in DMS_SWITCHES_FILE DMS_TOTP_FILE DMS_CHECKIN_KEY_FILE; do
   prior="$(docker exec "$old" python -c 'import os,sys;print(os.getenv(sys.argv[1], ""))' "$name")"
   printf -v "$name" '%s' "$prior"
@@ -46,6 +48,19 @@ p=s.get("ports", [])
 if len(p) != 1 or (p[0].get("host_ip"), str(p[0].get("published")), p[0].get("target")) != ("127.0.0.1", "8765", 8765):
     raise SystemExit("Expected localhost-only port 8765")'
 "${stage[@]}" build console
+"${stage[@]}" run --rm --no-deps --entrypoint python console -c '
+import os
+from console_app import read_key, read_switches
+from deadman import doctor
+from owner_totp import read_seed
+read_key("/data/admin.key")
+for variable, check in (("DMS_SWITCHES_FILE", read_switches), ("DMS_TOTP_FILE", read_seed),
+                        ("DMS_CHECKIN_KEY_FILE", read_key)):
+    if os.environ.get(variable):
+        check(os.environ[variable])
+if not doctor("/data/deadman.sqlite3")["ok"]:
+    raise SystemExit("Replacement could not validate existing database")
+'
 [[ "$(docker compose ps -q console)" == "$old" ]] || die "running service changed during the build"
 # Do not knowingly interrupt an armed timer. Keep this console idle during the upgrade.
 key_fingerprint() {
@@ -82,7 +97,10 @@ printf 'Saved %s private database snapshot(s) in %s.\n' "$counter" "$work"
 printf 'Switching to localhost-only 127.0.0.1:8765; the old LAN URL will stop working.\n'
 "${stage[@]}" up -d --no-build console
 curl -fsS --retry 12 --retry-all-errors --retry-delay 1 --max-time 3 http://127.0.0.1:8765/ |
-  grep -o 'Sign in' >/dev/null || die "replacement did not answer; backups are in $work (no automatic LAN rollback)"
+  grep -o 'Sign in' >/dev/null || {
+    "${stage[@]}" logs --tail 20 --no-color console >&2 || true
+    die "replacement did not answer; backups are in $work (no automatic LAN rollback)"
+  }
 current="$("${stage[@]}" ps -q console)"
 [[ "$current" =~ ^[a-f0-9]{12,64}$ ]] || die "replacement container not found"
 [[ "$(key_fingerprint "$current")" == "$prior_key" ]] || die "replacement admin key did not match"
