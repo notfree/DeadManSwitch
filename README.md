@@ -27,6 +27,30 @@ docker compose up -d
 
 The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the init and keygen commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
 
+### Local encrypted vault
+
+Open **Encrypted vault** in the owner console at `http://127.0.0.1:8765`, directly
+on the machine or via an encrypted SSH tunnel. The vault is disabled on plain LAN
+addresses. Enter a unique vault passphrase (at least 16 characters), add one note
+or file up to 1 MiB, and choose **Encrypt and save**. Choose a saved entry and enter
+its passphrase to decrypt it on the device. Downloaded files use an opaque .bin name;
+keep track of the original file type separately. Use **Clear plaintext** when finished.
+
+The browser uses Web Crypto, AES-256-GCM, and PBKDF2-HMAC-SHA-256 with 600,000
+iterations and a fresh random salt and IV per entry. The server receives the version,
+opaque ID, salt, IV, and authenticated ciphertext; it does not receive the note,
+filename, or passphrase. Each switch can hold 32 entries in its own existing SQLite
+database. SQLite snapshots also contain the encrypted entries, not the passphrase.
+The database itself, timer history, admin authentication files, entry sizes, and
+access timing are not encrypted or concealed by the vault. Use a strong, unique
+passphrase to resist offline guesses from a stolen database.
+
+The vault requires a trusted copy of the application and browser; it does not
+protect against a compromised server that modifies the JavaScript or a compromised
+device. There is no passphrase recovery, automated release, shared access, or audit
+certification. Test backup and recovery with dummy data before any reliance, and
+do not keep an irreplaceable wallet seed or password here as your only copy.
+
 ### Live countdown and local JSON API
 
 The dial follows the selected switch, then shows the grace countdown. At zero it waits

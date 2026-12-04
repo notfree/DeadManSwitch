@@ -4,3 +4,5 @@
 !console_app.py
 !owner_totp.py
 !countdown.js
+!vault.js
+!vault_store.py

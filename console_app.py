@@ -23,6 +23,7 @@ from urllib.parse import parse_qs
 
 from deadman import StateError, doctor, is_halted, operate, outbox_rows, poll_watch, review_alert, snapshot, watcher_lock
 from owner_totp import accept_once, enroll, read_seed
+from vault_store import MAX_ENTRY, read_entries, save_entry
 
 
 STATES = {
@@ -39,6 +40,7 @@ ACTIONS = {
 }
 SESSION_TTL = 3600
 COUNTDOWN_SCRIPT = Path(__file__).with_name("countdown.js")
+VAULT_SCRIPT = Path(__file__).with_name("vault.js")
 STYLE = """
 :root{color-scheme:dark;font:16px system-ui;background:#111613;color:#edf5ed}
 *{box-sizing:border-box} body{margin:0} main{max-width:760px;margin:auto;padding:32px 18px 50px}
@@ -47,9 +49,9 @@ h1{font-size:clamp(2rem,7vw,3.7rem);line-height:1;margin:14px 0} h2{margin:0 0 .
 .panel{background:#1b231e;border:1px solid #34443a;border-radius:12px;padding:20px;margin:18px 0}
 p,dt{color:#c1cdc2;line-height:1.45}.warning{color:#ffd58a}dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px}
 dd{margin:0;overflow-wrap:anywhere}.controls{display:flex;flex-wrap:wrap;gap:9px}
-button,input,a.button{border-radius:8px;font:inherit;padding:10px 13px;border:1px solid #74867a}
+button,input,textarea,select,a.button{border-radius:8px;font:inherit;padding:10px 13px;border:1px solid #74867a}
 button{cursor:pointer;background:#bcf0bf;color:#142016;font-weight:650}button:focus,input:focus,a:focus{outline:3px solid #facd75}
-button.secondary,a.button{background:#27352c;color:#edf5ed}input{background:#101612;color:#edf5ed;max-width:100%}
+button.secondary,a.button{background:#27352c;color:#edf5ed}input,textarea,select{background:#101612;color:#edf5ed;max-width:100%}
 .countdown{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:20px;align-items:center}
 .dial{position:relative;display:grid;place-items:center;aspect-ratio:1;color:#a5e8ae}
 .dial svg,.dial output{grid-area:1/1}.dial svg{width:100%;transform:rotate(-90deg)}
@@ -424,14 +426,84 @@ class Handler(BaseHTTPRequestHandler):
                 '<dt>Clock sync</dt><dd id="counter-sync">—</dd></dl></div>'
                 '<script defer src="/countdown.js"></script></section>')
 
+    def vault_enabled(self):
+        host = self.host()
+        return bool(host and host.split(":", 1)[0] in {"localhost", "127.0.0.1"})
+
+    def vault_panel(self, switch, csrf):
+        title = '<section class="panel"><h2>Encrypted vault</h2>'
+        if not self.vault_enabled():
+            return title + '<p>Locked on LAN HTTP. Open the console through an SSH tunnel at localhost.</p></section>'
+        return (title + f'<div id="private-vault" data-api="{switch.prefix}/api/vault" data-csrf="{csrf}">'
+                '<p>Private notes or one file per entry, up to 1 MiB. Keep the passphrase separately; we cannot recover it. '
+                'Use test data until you have verified backups and secure access.</p>'
+                '<fieldset id="vault-controls" disabled><div class="signin">'
+                '<label for="vault-pass">Vault passphrase</label>'
+                '<input id="vault-pass" type="password" autocomplete="off" maxlength="1024">'
+                '<label for="vault-note">Private note (or select a file)</label>'
+                '<textarea id="vault-note" rows="4" maxlength="1048576"></textarea>'
+                '<label for="vault-file">File</label><input id="vault-file" type="file">'
+                '<button id="vault-save" type="button">Encrypt and save</button>'
+                '<label for="vault-items">Saved entries</label><select id="vault-items"></select>'
+                '<button id="vault-open" type="button">Unlock entry</button>'
+                '<button id="vault-lock" type="button">Clear plaintext</button>'
+                '<textarea id="vault-output" aria-label="Decrypted note" rows="4" readonly hidden></textarea>'
+                '<a id="vault-download" hidden>Download decrypted file</a>'
+                '</div></fieldset><p id="vault-status" role="status">Checking secure access…</p>'
+                '</div><script defer src="/vault.js"></script></section>')
+
+    def vault_get(self, switch, item):
+        if not self.vault_enabled() or not self.server.session(self.token()):
+            return self.send_json(403, {"error": "Owner session on localhost required"})
+        try:
+            data = read_entries(switch.path, item)
+            if item is None:
+                return self.send_json(200, {"entries": data})
+            if data is None:
+                return self.send_json(404, {"error": "Vault entry not found"})
+            return self.respond(200, data, content_type="application/octet-stream")
+        except (sqlite3.Error, OSError):
+            return self.send_json(503, {"error": "Vault unavailable"})
+
+    def vault_post(self, switch):
+        session = self.server.session(self.token())
+        proof = self.headers.get_all("X-DMS-CSRF", [])
+        if (not self.vault_enabled() or not session or len(proof) != 1 or
+                not hmac.compare_digest(switch_csrf(session, switch).encode("ascii"), proof[0].encode("utf-8"))):
+            return self.send_json(403, {"error": "Owner session on localhost and switch CSRF token required"})
+        if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/octet-stream":
+            return self.send_json(400, {"error": "Expected an encrypted binary envelope"})
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if len(lengths) != 1 or not 66 <= int(lengths[0]) <= MAX_ENTRY:
+                raise ValueError
+            envelope = self.rfile.read(int(lengths[0]))
+            if len(envelope) != int(lengths[0]):
+                raise ValueError
+        except (ValueError, OSError):
+            return self.send_json(400, {"error": "Invalid encrypted envelope length"})
+        try:
+            self.send_json(201, {"id": save_entry(switch.path, envelope)})
+        except StateError as exc:
+            self.send_json(409, {"error": str(exc)})
+        except (sqlite3.Error, OSError):
+            self.send_json(503, {"error": "Vault unavailable"})
+
     def do_GET(self):
         if not self.host():
             return self.respond(400, "<p>Use the configured local URL.</p>")
-        if self.path == "/countdown.js":
+        if self.path in ("/countdown.js", "/vault.js"):
+            script = COUNTDOWN_SCRIPT if self.path == "/countdown.js" else VAULT_SCRIPT
             try:
-                return self.respond(200, COUNTDOWN_SCRIPT.read_bytes(), content_type="text/javascript")
+                return self.respond(200, script.read_bytes(), content_type="text/javascript")
             except OSError:
                 return self.respond(503)
+        item_match = re.search(r"/api/vault/([a-f0-9]{32})$", self.path)
+        item = item_match[1] if item_match else None
+        vault_route = "/api/vault" + ("/" + item if item else "")
+        vault = self.select_switch(vault_route, vault_route)
+        if vault is not None:
+            return self.vault_get(vault, item)
         timer = self.select_switch("/api/timer", "/api/timer")
         if timer is not None or self.path == "/api/time":
             session = self.server.session(self.token())
@@ -488,7 +560,7 @@ class Handler(BaseHTTPRequestHandler):
                          f'<p>Switch: <strong>{escape(switch.label)}</strong></p><p>{detail}</p>{warning}'
                          f'<dl><dt>Deadline</dt><dd>{utc(deadline)}</dd><dt>Grace ends</dt><dd>{utc(grace)}</dd></dl>'
                          f'<div class="controls">{buttons}<a class="button" href="{switch.url}">Refresh</a></div></section>'
-                         f'{settings}'
+                         f'{settings}{self.vault_panel(switch, csrf)}'
                          '<section class="panel"><h2>Simulated alert outbox</h2>'
                          '<p>Up to 15 completed simulations. These records are never delivered.</p>'
                          f'{outbox}</section>'
@@ -531,6 +603,9 @@ class Handler(BaseHTTPRequestHandler):
             same_origin = self.headers.get_all("Sec-Fetch-Site", []) == ["same-origin"]
         if not host or not same_origin:
             return self.respond(403, "<p>Request did not come from this console.</p>")
+        vault = self.select_switch("/api/vault", "/api/vault")
+        if vault is not None:
+            return self.vault_post(vault)
         for action in ("start", "reset"):
             route = "/api/timer/" + action
             timer = self.select_switch(route, route)

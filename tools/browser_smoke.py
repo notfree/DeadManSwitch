@@ -30,7 +30,7 @@ def call(method, target, params=None):
         conn.close()
 
 
-def exercise(url, key, width, height, seed=None):
+def exercise(url, key, width, height, seed, fixture):
     caps = {"capabilities": {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": {
         "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
                  "--disable-background-networking", "--disable-default-apps"],
@@ -73,6 +73,37 @@ def exercise(url, key, width, height, seed=None):
         control("form.signin button", "/click", {})
         expect_text("Arm timer")
         expect_text("No simulated alerts yet.")
+        expect_text("Vault ready.")
+        passphrase = "synthetic vault passphrase for browser CI"
+        control("#vault-pass", "/value", {"text": passphrase})
+        control("#vault-note", "/value", {"text": "synthetic browser vault note"})
+        control("#vault-save", "/click", {})
+        expect_text("Encrypted entry saved.")
+        expect_text("Entry ")
+        control("#vault-pass", "/value", {"text": "wrong passphrase for browser CI"})
+        control("#vault-open", "/click", {})
+        expect_text("Could not unlock.")
+        control("#vault-pass", "/value", {"text": passphrase})
+        control("#vault-open", "/click", {})
+        expect_text("Unlocked on this device only.")
+        assert call("POST", route + "/execute/sync", {
+            "script": "return document.querySelector('#vault-output').value", "args": [],
+        }) == "synthetic browser vault note"
+        control("#vault-lock", "/click", {})
+        expect_text("Plaintext cleared")
+        control("#vault-pass", "/value", {"text": passphrase})
+        control("#vault-file", "/value", {"text": str(fixture)})
+        control("#vault-save", "/click", {})
+        expect_text("Encrypted entry saved.")
+        control("#vault-pass", "/value", {"text": passphrase})
+        control("#vault-open", "/click", {})
+        expect_text("Download decrypted file")
+        assert call("POST", route + "/execute/sync", {
+            "script": "return document.querySelector('#vault-download').href.startsWith('blob:')",
+            "args": [],
+        })
+        control("#vault-lock", "/click", {})
+        expect_text("Plaintext cleared")
         control('a[href="/switches/backup"]', "/click", {})
         expect_text("Switch: Backup monitor")
         expect_text("Host NTP:")
@@ -157,7 +188,14 @@ def run_at_size(width, height, *, mfa=False):
                     time.sleep(.1)
             else:
                 raise AssertionError("ChromeDriver did not start")
-            exercise(url, key, width, height, seed)
+            fixture = root / "synthetic-private-name.txt"
+            fixture.write_bytes(b"synthetic vault binary data")
+            exercise(url, key, width, height, seed, fixture)
+            data = db.read_bytes()
+            assert b"DMSV1" in data and b"synthetic browser vault note" not in data
+            assert b"synthetic vault passphrase for browser CI" not in data
+            assert b"synthetic vault binary data" not in data
+            assert b"synthetic-private-name.txt" not in data
         finally:
             server.terminate()
             driver.terminate()

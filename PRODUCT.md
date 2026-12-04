@@ -8,10 +8,10 @@ The product is a private, resilient service for scheduled check-ins and controll
 | Multiple users and switches | Isolated tenants, multiple named switches, roles, scoped API tokens, cron schedules and heartbeat pings | Up to 17 durable named local switches under one owner, with distinct scoped machine keys. No tenant accounts, roles or cron yet. |
 | Auth and recovery | OIDC, WebAuthn and TOTP, configurable factor combinations, recovery and revocation | Local admin key plus optional RFC 6238 TOTP with replay protection, bounded sessions and CSRF prevention. No WebAuthn, OIDC or tenant boundary. |
 | Retro-BBS entry points | Accessible terminal-style web app, keyboard controls, HTTPS and optional SSH | Local browser console and CLI; no public TLS or SSH BBS service. Do not use plaintext Telnet. |
-| Trigger payloads | User-encrypted text, files and JSON, quota enforcement | Not implemented. Execution of user scripts is not part of the local simulator. |
+| Trigger payloads | User-encrypted text, files and JSON, quota enforcement | Local owner vault for encrypted notes or files up to 1 MiB per entry. No scripts or delivery integration. |
 | Notification delivery | PGP email, Telegram, Matrix, Signal, SFTP, IPFS, webhooks and paper escrow; parallel delivery, per-channel receipts and bounded retries | Durable dry-run incidents with owner approval and cancellation. No outbound messages, receipts, retry workers or publication. |
 | Incident response | Owner revocation, quorum global freeze, key rotation, hardware isolation, governed purge and legal hold | Reversible per-switch halt only. It neither deletes data nor stops other deployments. |
-| User-owned keys | Client-side encryption, threshold key shares across storage providers, offline recovery kit | Not implemented. |
+| User-owned keys | Client-side encryption, threshold key shares across storage providers, offline recovery kit | Browser encryption with user passphrases. No threshold shares or recovery kit. |
 | Auditing | Private audit trail, integrity proofs, optional minimal public transparency anchors | Local journal only. Not immutable or publicly anchored. |
 | Integrations | REST, gRPC, GraphQL, workflow templates | CLI, authenticated local heartbeat and countdown APIs, and live host UTC in the dashboard; no public API, gRPC or GraphQL. |
 | Hardening | TLS, hardened runtime, external secret manager, signed images, SBOM, security scanning | Non-root, restricted local container; no production security certification. |
