@@ -1,5 +1,6 @@
 """Exercise the actual browser HTTP path with a disposable switch."""
 import http.client
+import json
 from pathlib import Path
 import re
 import secrets
@@ -69,6 +70,17 @@ class ConsoleTest(unittest.TestCase):
             finally:
                 conn.close()
 
+        def timer_action(action, body, proof, auth, source=origin):
+            conn = http.client.HTTPConnection(host, timeout=5)
+            try:
+                conn.request("POST", "/api/timer/" + action, json.dumps(body),
+                             {"Content-Type": "application/json", "Cookie": auth,
+                              "Origin": source, "X-DMS-CSRF": proof})
+                response = conn.getresponse()
+                return response.status, response.read()
+            finally:
+                conn.close()
+
         def ping(bearer, **extra):
             conn = http.client.HTTPConnection(host, timeout=5)
             try:
@@ -85,6 +97,8 @@ class ConsoleTest(unittest.TestCase):
         code, headers, public = request("GET", "/")
         self.assertEqual(code, 200)
         self.assertIn("Sign in", public)
+        self.assertEqual(request("GET", "/api/timer")[0], 403)
+        self.assertEqual(request("GET", "/api/time")[0], 403)
         self.assertNotIn("Recent events", public)
         self.assertNotIn("Simulated alert outbox", public)
         self.assertEqual(headers["Cache-Control"], "no-store")
@@ -109,6 +123,27 @@ class ConsoleTest(unittest.TestCase):
         self.assertIn("No simulated alerts yet.", panel)
         csrf = re.search(r'name="csrf" value="([^"]+)"', panel)[1]
         self.assertEqual(post("arm", "wrong")[0], 403)
+        self.assertIn('id="live-countdown"', panel)
+        clock = json.loads(request("GET", "/api/time", cookie=cookie)[2])
+        self.assertEqual(clock["clock_source"], "host UTC")
+        self.assertIs(clock["atomic_traceability_verified"], False)
+        self.assertIn(clock["host_ntp"], ("synchronized", "not synchronized", "unknown"))
+        status = json.loads(request("GET", "/api/timer", cookie=cookie)[2])
+        self.assertEqual(status["state"], "paused")
+        self.assertEqual(status["csrf"], csrf)
+        self.assertEqual(timer_action("start", {"duration_seconds": 60}, "wrong", cookie)[0], 403)
+        self.assertEqual(timer_action("start", {"duration_seconds": 60}, csrf, "")[0], 403)
+        self.assertEqual(timer_action("start", {"duration_seconds": 60}, csrf, cookie,
+                                      source="http://example.invalid")[0], 403)
+        self.assertEqual(timer_action("start", {"duration_seconds": True}, csrf, cookie)[0], 400)
+        code, payload = timer_action("start", {"duration_seconds": 60}, csrf, cookie)
+        self.assertEqual(code, 200)
+        countdown = json.loads(payload)
+        self.assertEqual(countdown["state"], "armed")
+        self.assertEqual(countdown["phase_deadline_ms"] - countdown["phase_start_ms"], 60000)
+        self.assertEqual(operate(db, "status", 0)["interval_seconds"], 4)
+        self.assertEqual(timer_action("start", {"duration_seconds": 20}, csrf, cookie)[0], 409)
+        self.assertEqual(json.loads(timer_action("reset", {}, csrf, cookie)[1])["state"], "paused")
 
         def configure(interval, grace, proof=csrf):
             return request("POST", "/action", {"action": "configure", "csrf": proof,
@@ -125,6 +160,7 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(post("halt", csrf)[0], 303)
         halted = request("GET", "/", cookie=cookie)[2]
         self.assertIn("Clear halt (stay paused)", halted)
+        self.assertEqual(timer_action("reset", {}, csrf, cookie)[0], 409)
         self.assertEqual(ping(machine_key), 409)
         self.assertNotIn("Arm timer", halted)
         self.assertEqual(post("arm", csrf)[0], 409)

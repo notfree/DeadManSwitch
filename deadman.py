@@ -106,6 +106,13 @@ def operate(path, command, now, *, interval=None, grace=None):
             validate_timing(interval, grace)
             db.execute("UPDATE switch SET interval_seconds=?, grace_seconds=? WHERE id=1", (interval, grace))
             event = "timing_configured"
+        elif command == "start-countdown" and state == "paused" and not row["halted"]:
+            validate_timing(interval, row["grace_seconds"])
+            state, deadline, grace_ends, event = "armed", now + interval, None, "countdown_started"
+        elif command == "reset-countdown" and not row["halted"]:
+            if state == "paused":
+                return row
+            state, deadline, grace_ends, event = "paused", None, None, "countdown_reset"
         elif command == "arm" and state == "paused":
             if row["halted"]:
                 raise StateError("clear the halt before arming")

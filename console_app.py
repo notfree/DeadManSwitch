@@ -15,12 +15,13 @@ import re
 import secrets
 import sqlite3
 import stat
+import subprocess
 import sys
 import threading
 import time
 from urllib.parse import parse_qs
 
-from deadman import StateError, doctor, is_halted, operate, outbox_rows, poll_watch, review_alert, watcher_lock
+from deadman import StateError, doctor, is_halted, operate, outbox_rows, poll_watch, review_alert, snapshot, watcher_lock
 from owner_totp import accept_once, enroll, read_seed
 
 
@@ -37,6 +38,7 @@ ACTIONS = {
     "simulated": [("reset", "Reset to paused")],
 }
 SESSION_TTL = 3600
+COUNTDOWN_SCRIPT = Path(__file__).with_name("countdown.js")
 STYLE = """
 :root{color-scheme:dark;font:16px system-ui;background:#111613;color:#edf5ed}
 *{box-sizing:border-box} body{margin:0} main{max-width:760px;margin:auto;padding:32px 18px 50px}
@@ -48,6 +50,18 @@ dd{margin:0;overflow-wrap:anywhere}.controls{display:flex;flex-wrap:wrap;gap:9px
 button,input,a.button{border-radius:8px;font:inherit;padding:10px 13px;border:1px solid #74867a}
 button{cursor:pointer;background:#bcf0bf;color:#142016;font-weight:650}button:focus,input:focus,a:focus{outline:3px solid #facd75}
 button.secondary,a.button{background:#27352c;color:#edf5ed}input{background:#101612;color:#edf5ed;max-width:100%}
+.countdown{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:20px;align-items:center}
+.dial{position:relative;display:grid;place-items:center;aspect-ratio:1;color:#a5e8ae}
+.dial svg,.dial output{grid-area:1/1}.dial svg{width:100%;transform:rotate(-90deg)}
+.dial circle{fill:none;stroke-width:3}.dial-track{stroke:#34443a}.dial-progress{stroke:currentColor;stroke-linecap:round}
+.dial output{font:700 clamp(1.1rem,5vw,1.75rem) ui-monospace,monospace;z-index:1}
+.countdown[data-phase=grace] .dial{color:#ffd58a}
+.countdown[data-phase=simulated] .dial{color:#ff8c8c}
+.countdown[data-phase=simulated]{border-color:#9a4c4c;animation:sequence-reveal .8s ease-out}
+@keyframes sequence-reveal{from{box-shadow:inset 0 0 36px #8b3434}to{box-shadow:inset 0 0 0 transparent}}
+@media(prefers-reduced-motion:reduce){.countdown[data-phase=simulated]{animation:none}}
+.countdown dd{font-family:ui-monospace,monospace}
+@media(max-width:560px){.countdown{grid-template-columns:1fr}.dial{width:min(100%,210px);margin:auto}}
 a{color:#bcf0bf}form.signin{display:grid;gap:12px;max-width:360px}ul{padding-left:1.25em}
 """
 
@@ -157,6 +171,9 @@ class Console(ThreadingHTTPServer):
         self.failures = deque()
         self.auth_lock = threading.Lock()
         self.stopping = threading.Event()
+        self.clock_lock = threading.Lock()
+        self.clock_probe_after = 0.0
+        self.ntp_status = "unknown"
         self.hosts = {f"{host}:{self.server_port}" for host in ("127.0.0.1", "localhost")}
 
     @property
@@ -208,6 +225,53 @@ class Console(ThreadingHTTPServer):
         with self.auth_lock:
             self.sessions.pop(token, None)
 
+    def clock_sample(self):
+        """Report the OS clock; an unavailable NTP signal is never guessed."""
+        if time.monotonic() >= self.clock_probe_after and self.clock_lock.acquire(blocking=False):
+            try:
+                if time.monotonic() >= self.clock_probe_after:
+                    self.clock_probe_after = time.monotonic() + 60
+                    self.ntp_status = "unknown"
+                    if sys.platform.startswith("linux"):
+                        try:
+                            result = subprocess.run(
+                                ["timedatectl", "show", "--property=NTPSynchronized", "--value"],
+                                capture_output=True, text=True, timeout=1, check=True)
+                            self.ntp_status = {"yes": "synchronized", "no": "not synchronized"}.get(
+                                result.stdout.strip(), "unknown")
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+            finally:
+                self.clock_lock.release()
+        return {"server_time_ms": time.time_ns() // 1_000_000,
+                "clock_source": "host UTC", "host_ntp": self.ntp_status,
+                "atomic_traceability_verified": False}
+
+    def timer_sample(self, switch):
+        """Read existing durable timer state without holding the writer lock."""
+        with closing(sqlite3.connect(switch.path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("BEGIN")
+            state = snapshot(db)
+            start = stop = None
+            if state["state"] == "armed":
+                entry = db.execute("""SELECT at FROM events
+                                      WHERE kind IN ('armed','checked_in','countdown_started')
+                                      ORDER BY id DESC LIMIT 1""").fetchone()
+                stop = state["deadline"]
+                start = entry[0] if entry else stop - state["interval_seconds"]
+            elif state["state"] == "grace":
+                stop = state["grace_ends"]
+                start = stop - state["grace_seconds"]
+        clock = self.clock_sample()
+        return {**clock, "state": state["state"], "halted": state["halted"],
+                "watcher_stopped": bool(switch.watch_error),
+                "phase_start_ms": None if start is None else start * 1000,
+                "phase_deadline_ms": None if stop is None else stop * 1000,
+                "remaining_ms": None if stop is None else max(0, stop * 1000 - clock["server_time_ms"]),
+                "simulation_only": True}
+
     def state_and_activity(self, switch):
         """Show a bounded snapshot without taking the writer reservation."""
         uri = switch.path.as_uri() + "?mode=ro"
@@ -234,16 +298,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass  # Never log credentials or form content.
 
-    def respond(self, code, body="", location=None, cookie=None):
-        data = page(body) if body else b""
+    def respond(self, code, body="", location=None, cookie=None, *, content_type="text/html"):
+        data = body if isinstance(body, bytes) else page(body) if body else b""
         self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'unsafe-inline'; "
+                         "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
                          "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         if location:
             self.send_header("Location", location)
@@ -312,9 +376,73 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/switches/(" + SWITCH_ID + ")" + re.escape(suffix), self.path)
         return self.server.switches.get(match[1]) if match else None
 
+    def send_json(self, code, data):
+        self.respond(code, json.dumps(data, separators=(",", ":")).encode("utf-8"),
+                     content_type="application/json")
+
+    def timer_post(self, switch, action):
+        session = self.server.session(self.token())
+        proof = self.headers.get_all("X-DMS-CSRF", [])
+        if (not session or len(proof) != 1 or not hmac.compare_digest(
+                switch_csrf(session, switch).encode("ascii"), proof[0].encode("utf-8"))):
+            return self.send_json(403, {"error": "Owner session and switch CSRF token required"})
+        if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
+            return self.send_json(400, {"error": "Expected application/json"})
+        try:
+            lengths = self.headers.get_all("Content-Length", [])
+            if len(lengths) != 1 or not 1 <= int(lengths[0]) <= 1024:
+                raise ValueError
+            body = json.loads(self.rfile.read(int(lengths[0])))
+            starting = action == "start"
+            if not isinstance(body, dict) or set(body) != ({"duration_seconds"} if starting else set()):
+                raise ValueError
+            duration = body.get("duration_seconds")
+            if starting and (type(duration) is not int or not 1 <= duration <= 31536000):
+                raise ValueError
+        except (ValueError, OSError, RecursionError):
+            return self.send_json(400, {"error": "Invalid timer parameters"})
+        if starting and switch.watch_error:
+            return self.send_json(409, {"error": "Restart the watcher before starting"})
+        try:
+            operate(switch.path, "start-countdown" if starting else "reset-countdown",
+                    int(time.time()), interval=duration)
+            self.send_json(200, self.server.timer_sample(switch))
+        except StateError as exc:
+            self.send_json(409, {"error": str(exc)})
+        except (sqlite3.Error, OSError):
+            self.send_json(503, {"error": "Timer storage unavailable"})
+
+    def countdown_panel(self, switch):
+        return (f'<section class="panel countdown" id="live-countdown" data-timer="{switch.prefix}/api/timer">'
+                '<div class="dial"><svg viewBox="0 0 100 100" aria-hidden="true">'
+                '<circle class="dial-track" cx="50" cy="50" r="45" />'
+                '<circle class="dial-progress" cx="50" cy="50" r="45" pathLength="100" stroke-dasharray="0 100" />'
+                '</svg><output id="counter" aria-live="off">--:--.---</output></div>'
+                '<div><div class="eyebrow">Live · simulation only</div><h2>Countdown</h2>'
+                '<p id="counter-phase" role="status">Waiting for server clock…</p>'
+                '<dl><dt>Server UTC</dt><dd id="counter-utc">—</dd>'
+                '<dt>Clock sync</dt><dd id="counter-sync">—</dd></dl></div>'
+                '<script defer src="/countdown.js"></script></section>')
+
     def do_GET(self):
         if not self.host():
             return self.respond(400, "<p>Use the configured local URL.</p>")
+        if self.path == "/countdown.js":
+            try:
+                return self.respond(200, COUNTDOWN_SCRIPT.read_bytes(), content_type="text/javascript")
+            except OSError:
+                return self.respond(503)
+        timer = self.select_switch("/api/timer", "/api/timer")
+        if timer is not None or self.path == "/api/time":
+            session = self.server.session(self.token())
+            if not session:
+                return self.send_json(403, {"error": "Owner session required"})
+            try:
+                data = (dict(self.server.timer_sample(timer), csrf=switch_csrf(session, timer))
+                        if timer is not None else self.server.clock_sample())
+                return self.send_json(200, data)
+            except (StateError, sqlite3.Error, OSError):
+                return self.send_json(503, {"error": "Timer storage unavailable"})
         switch = self.select_switch("/", "")
         if switch is None:
             return self.respond(404, "<p>Not found.</p>")
@@ -356,7 +484,7 @@ class Handler(BaseHTTPRequestHandler):
                     f'<li><a href="{item.url}"' + (' aria-current="page"' if item is switch else '')
                     + f'>{escape(item.label)}</a></li>' for item in self.server.switches.values())
                 nav = f'<nav aria-label="Switches"><h2>Switches</h2><ul>{links}</ul></nav>'
-            self.respond(200, nav + f'<section class="panel"><h2>{name}</h2>'
+            self.respond(200, nav + self.countdown_panel(switch) + f'<section class="panel"><h2>{name}</h2>'
                          f'<p>Switch: <strong>{escape(switch.label)}</strong></p><p>{detail}</p>{warning}'
                          f'<dl><dt>Deadline</dt><dd>{utc(deadline)}</dd><dt>Grace ends</dt><dd>{utc(grace)}</dd></dl>'
                          f'<div class="controls">{buttons}<a class="button" href="{switch.url}">Refresh</a></div></section>'
@@ -403,6 +531,11 @@ class Handler(BaseHTTPRequestHandler):
             same_origin = self.headers.get_all("Sec-Fetch-Site", []) == ["same-origin"]
         if not host or not same_origin:
             return self.respond(403, "<p>Request did not come from this console.</p>")
+        for action in ("start", "reset"):
+            route = "/api/timer/" + action
+            timer = self.select_switch(route, route)
+            if timer is not None:
+                return self.timer_post(timer, action)
         switch = self.select_switch("/action", "/action")
         if self.path != "/login" and switch is None:
             return self.respond(404, "<p>Not found.</p>")

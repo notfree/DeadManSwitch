@@ -27,6 +27,27 @@ docker compose up -d
 
 The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the init and keygen commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
 
+### Live countdown and local JSON API
+
+The dial follows the selected switch, then shows the grace countdown. At zero it waits
+for the watchdog to confirm the phase change; the final screen shows **Sequence complete**.
+It never deletes anything or sends a message. The browser samples server UTC roughly
+every two seconds and interpolates with a monotonic clock. Millisecond display is not a
+claim of millisecond accuracy. If sampling fails it stops showing a live countdown.
+
+* `GET /api/time` reports UTC in Unix milliseconds and the OS-reported NTP status.
+  If the system cannot report synchronization (common inside Docker), it says `unknown`.
+  Atomic-clock traceability is not verified by the app. Configure time synchronization on the host.
+* `GET /api/timer` adds phase, remaining time, deadline, and the selected switch's CSRF token.
+* `POST /api/timer/start` accepts `{"duration_seconds":60}` while paused and not halted.
+  It does not overwrite a running cycle or the saved default interval used for future check-ins.
+* `POST /api/timer/reset` accepts `{}` and returns to paused, retaining alert history.
+  It never clears an emergency halt.
+
+All endpoints require an authenticated owner session. For POST use the same Origin, JSON
+content type, and the `X-DMS-CSRF` header from the timer response. For a named switch,
+prefix timer endpoints with `/switches/<id>`. These endpoints do not accept machine check-in keys.
+
 ### Timer settings and emergency halt
 
 Use **Timer settings** while paused to change the interval and grace period without resetting the database. **Emergency halt** cancels pending timers and blocks arming. It persists across restarts and backups without deleting anything. **Clear halt** returns to paused, not armed. The equivalent CLI commands are `configure --interval 60 --grace 30`, `halt`, and `clear-halt`.

@@ -13,7 +13,7 @@ The product is a private, resilient service for scheduled check-ins and controll
 | Incident response | Owner revocation, quorum global freeze, key rotation, hardware isolation, governed purge and legal hold | Reversible per-switch halt only. It neither deletes data nor stops other deployments. |
 | User-owned keys | Client-side encryption, threshold key shares across storage providers, offline recovery kit | Not implemented. |
 | Auditing | Private audit trail, integrity proofs, optional minimal public transparency anchors | Local journal only. Not immutable or publicly anchored. |
-| Integrations | REST, gRPC, GraphQL, workflow templates | CLI and authenticated local heartbeat endpoint; no public API, gRPC or GraphQL. |
+| Integrations | REST, gRPC, GraphQL, workflow templates | CLI, authenticated local heartbeat and countdown APIs, and live host UTC in the dashboard; no public API, gRPC or GraphQL. |
 | Hardening | TLS, hardened runtime, external secret manager, signed images, SBOM, security scanning | Non-root, restricted local container; no production security certification. |
 | Redundancy | Replicated state and object storage, regional failover, drills, measured RPO/RTO | Local snapshot and paused restore. No regional replication or recovery objective verified. |
 | Operations | Monitoring, backups, incident and disaster-recovery runbooks, compliance review | Local read-only health check and CI; no hosted operational guarantees. |
