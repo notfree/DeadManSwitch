@@ -42,30 +42,148 @@ SESSION_TTL = 3600
 COUNTDOWN_SCRIPT = Path(__file__).with_name("countdown.js")
 VAULT_SCRIPT = Path(__file__).with_name("vault.js")
 STYLE = """
-:root{color-scheme:dark;font:16px system-ui;background:#111613;color:#edf5ed}
-*{box-sizing:border-box} body{margin:0} main{max-width:760px;margin:auto;padding:32px 18px 50px}
-h1{font-size:clamp(2rem,7vw,3.7rem);line-height:1;margin:14px 0} h2{margin:0 0 .65em}
-.eyebrow{font:600 .8rem ui-monospace,monospace;color:#a5e8ae;text-transform:uppercase;letter-spacing:.14em}
-.panel{background:#1b231e;border:1px solid #34443a;border-radius:12px;padding:20px;margin:18px 0}
-p,dt{color:#c1cdc2;line-height:1.45}.warning{color:#ffd58a}dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px}
-dd{margin:0;overflow-wrap:anywhere}.controls{display:flex;flex-wrap:wrap;gap:9px}
-button,input,textarea,select,a.button{border-radius:8px;font:inherit;padding:10px 13px;border:1px solid #74867a}
-button{cursor:pointer;background:#bcf0bf;color:#142016;font-weight:650}button:focus,input:focus,a:focus{outline:3px solid #facd75}
-button.secondary,a.button{background:#27352c;color:#edf5ed}input,textarea,select{background:#101612;color:#edf5ed;max-width:100%}
-.countdown{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:20px;align-items:center}
-.dial{position:relative;display:grid;place-items:center;aspect-ratio:1;color:#a5e8ae}
-.dial svg,.dial output{grid-area:1/1}.dial svg{width:100%;transform:rotate(-90deg)}
-.dial circle{fill:none;stroke-width:3}.dial-track{stroke:#34443a}.dial-progress{stroke:currentColor;stroke-linecap:round}
-.dial output{font:700 clamp(1.1rem,5vw,1.75rem) ui-monospace,monospace;z-index:1}
-.countdown[data-phase=grace] .dial{color:#ffd58a}
-.countdown[data-phase=simulated] .dial{color:#ff8c8c}
-.countdown[data-phase=simulated]{border-color:#9a4c4c;animation:sequence-reveal .8s ease-out}
-@keyframes sequence-reveal{from{box-shadow:inset 0 0 36px #8b3434}to{box-shadow:inset 0 0 0 transparent}}
-@media(prefers-reduced-motion:reduce){.countdown[data-phase=simulated]{animation:none}}
-.countdown dd{font-family:ui-monospace,monospace}
-@media(max-width:560px){.countdown{grid-template-columns:1fr}.dial{width:min(100%,210px);margin:auto}}
-a{color:#bcf0bf}.signin{display:grid;gap:12px;max-width:360px}ul{padding-left:1.25em}
-#vault-controls{min-width:0;border:0;margin:0;padding:0}#vault-controls input,#vault-controls select{width:100%}
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui, sans-serif;
+  --bg: #071017; --surface: #11202a; --surface-deep: #0c1a23;
+  --line: #2b424e; --text: #eff7f8; --muted: #a2b9c2;
+  --mint: #8ef7e0; --cyan: #64dbe6; --amber: #ffd38a;
+  --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  background: var(--bg); color: var(--text);
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; min-height: 100vh;
+  background: radial-gradient(ellipse at 28% 2%, #15313b 0%, transparent 49rem),
+              linear-gradient(157deg, #0b151c 0%, var(--bg) 55%, #0a151c 100%);
+}
+main { max-width: 1192px; margin: auto; padding: 28px clamp(16px,5vw,48px) 44px }
+a { color: var(--mint); text-underline-offset: .23em }
+button,input,textarea,select { font:inherit }
+a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible {
+  outline: 2px solid var(--amber); outline-offset: 3px;
+}
+h1,h2,p,dl { margin: 0 }
+h2 { font-size: 1.07rem; letter-spacing: -.015em }
+p,dt { color: var(--muted) }
+.eyebrow,.metric dt,.pill { font: 600 .7rem/1.4 var(--mono); letter-spacing: .13em; text-transform: uppercase }
+.eyebrow { color: var(--mint) }
+.masthead { display:flex; align-items:center; justify-content:space-between; gap:16px; padding-bottom: 20px; border-bottom:1px solid var(--line) }
+.identity { display:flex; align-items:center; gap:13px; min-width:0 }
+.brand-symbol { width:42px; height:42px; border:1px solid #427c80; border-radius:12px; display:grid; place-items:center;
+  flex:none; background:linear-gradient(145deg,#185355,#102b32); color:var(--mint); box-shadow:0 0 24px #23525545 }
+.brand-symbol svg { width:23px; height:23px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round }
+.masthead h1 { font-size:clamp(1.2rem,4.1vw,1.65rem); line-height:1.22; letter-spacing:-.045em }
+.masthead .eyebrow { font-size:.61rem }
+.pill { display:inline-flex; align-items:center; gap:7px; color:#c5eee8; border:1px solid #35565a; border-radius:99px;
+  background:#10262b; padding:7px 11px; letter-spacing:.08em; white-space:nowrap }
+.pill::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--mint); box-shadow:0 0 9px #8ef7e080 }
+.switch-menu { margin:20px 0 0; display:flex; align-items:baseline; gap:14px; flex-wrap:wrap }
+.switch-menu ul { display:flex; align-items:center; gap:7px; flex-wrap:wrap; margin:0; padding:0; list-style:none }
+.switch-menu a { display:block; color:var(--muted); font-size:.85rem; text-decoration:none; border-radius:7px; padding:5px 10px; border:1px solid transparent }
+.switch-menu a:hover,.switch-menu a[aria-current] { color:var(--text); background:#1a343d; border-color:#375966 }
+.command-grid,.detail-grid { display:grid; grid-template-columns:minmax(0,1.85fr) minmax(0,1fr); align-items:start; gap:18px; margin-top:22px }
+.command-grid { align-items:stretch }
+.detail-grid { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); margin-top:18px }
+.column { min-width:0; display:grid; gap:18px; align-content:start }
+.panel { min-width:0; border:1px solid var(--line); border-radius:17px; padding:20px; background:linear-gradient(150deg,#132530,#0e1b24);
+  box-shadow:0 14px 28px #03090d40 }
+.panel h2 { margin-bottom:8px }
+.panel p + p { margin-top:8px }
+.panel .eyebrow { margin-bottom:7px }
+.countdown {
+  --accent: var(--mint); --glow:#5bf3d541; position:relative; isolation:isolate; overflow:hidden;
+  display:grid; justify-items:center; gap:2px; border-color:#31535e;
+  background: radial-gradient(ellipse at 50% 49%,#143543 0%,#10252f 53%,#0e1c26 82%);
+  padding:22px 22px 20px;
+}
+.countdown::before { content:""; position:absolute; inset:0; pointer-events:none; z-index:-1; opacity:.29;
+  background-image:linear-gradient(#61a6b21b 1px,transparent 1px),linear-gradient(90deg,#61a6b21b 1px,transparent 1px);
+  background-size:28px 28px; mask-image:linear-gradient(black,transparent 90%) }
+.countdown[data-phase=grace] { --accent:#ffd38a; --glow:#ffd38a42 }
+.countdown[data-phase=simulated] { --accent:#ff9b9d; --glow:#f4747a46; border-color:#905052; animation:sequence-reveal .8s ease-out }
+@keyframes sequence-reveal { from { box-shadow:inset 0 0 38px #a23e56 } to { box-shadow:inset 0 0 0 transparent } }
+.countdown-heading { display:flex; justify-content:space-between; align-items:baseline; width:100%; gap:8px }
+.countdown-heading h2 { margin:0; font-size:1.08rem }
+.countdown-heading .eyebrow { margin:0; color:var(--muted) }
+.dial { position:relative; display:grid; place-items:center; aspect-ratio:1; width:min(100%,328px); color:var(--accent) }
+.dial svg,.dial-readout { grid-area:1/1 }
+.dial svg { width:100%; transform:rotate(-90deg) }
+.dial circle { fill:none }
+.dial-ticks { stroke:#36545d; stroke-width:3; stroke-dasharray:.45 2.05 }
+.dial-track { stroke:#2d515a; stroke-width:2.8 }
+.dial-halo { stroke:currentColor; stroke-width:1; opacity:.44 }
+.dial-progress { stroke:currentColor; stroke-width:3; stroke-linecap:round; filter:drop-shadow(0 0 5px var(--accent)) }
+.dial-readout { display:grid; justify-items:center; gap:7px; text-align:center; min-width:0; width:80%; z-index:1 }
+.dial-readout .eyebrow { color:var(--accent); margin:0 }
+.dial output { color:#edfefa; text-shadow:0 0 24px var(--glow); white-space:nowrap;
+  font:700 clamp(1.36rem,3.6vw,2.42rem)/1.13 var(--mono); letter-spacing:-.065em; font-variant-numeric:tabular-nums }
+#counter-phase { font-size:.78rem; max-width:22ch; min-height:2.3em; line-height:1.35 }
+.clockline,.metrics { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; width:100% }
+.metric { padding:9px 11px; border:1px solid #33515e; border-radius:9px; background:#0b1b23aa; min-width:0 }
+.metric dt { color:var(--muted); font-size:.63rem; margin-bottom:4px }
+dd { margin:0; overflow-wrap:anywhere }
+.metric dd { color:var(--text); font: 600 .78rem/1.5 var(--mono) }
+.controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:14px }
+.ops .controls { display:grid; grid-template-columns:1fr 1fr; gap:8px }
+.ops .controls form:has(.primary),.ops .controls form:has(.danger) { grid-column:1/-1 }
+.ops .controls button,.ops .controls a { width:100%; justify-content:center }
+button,a.button { display:inline-flex; align-items:center; min-height:40px; color:var(--text); cursor:pointer; text-decoration:none;
+  font-size:.87rem; font-weight:650; line-height:1.3; padding:9px 13px; border-radius:8px; border:1px solid #456875; background:#19323e }
+button:hover,a.button:hover { background:#274956 }
+button.primary,#vault-save { color:#092620; border-color:#9ffce8; background:#9aefdc }
+button.primary:hover,#vault-save:hover { background:#c1fff0 }
+button.danger { color:#fec8ca; border-color:#80525a; background:#3c222c }
+button.danger:hover { background:#56313b }
+button:disabled,a[aria-disabled=true] { opacity:.48; cursor:not-allowed }
+.context-name { font-weight:650; color:var(--text); margin-bottom:3px }
+.ops h2 { font-size:clamp(1.25rem,3.5vw,1.64rem); line-height:1.2; margin-bottom:7px; letter-spacing:-.04em }
+.ops p { font-size:.86rem }
+.ops .metrics { margin-top:18px; grid-template-columns:1fr }
+.ops .warning { margin-top:10px; color:var(--amber) }
+input,textarea,select { padding:9px 11px; min-height:42px; min-width:0; max-width:100%; border:1px solid #46616a;
+  border-radius:8px; background:#0b1a23; color:var(--text) }
+input[type=file] { font-size:.78rem; width:100% }
+textarea { resize:vertical }
+.signin { display:grid; gap:8px; max-width:100%; margin-top:7px }
+.signin label { color:#c8dce3; font-size:.8rem; font-weight:650; margin:3px 0 0 }
+.signin button { justify-content:center; margin:3px 0 }
+.auth-panel { max-width:460px; margin:clamp(26px,9vh,92px) auto 0; padding:28px }
+.auth-panel h2 { font-size:1.65rem }
+#vault-controls { min-width:0; border:0; margin:9px 0 0; padding:0 }
+#vault-controls input,#vault-controls select { width:100% }
+#vault-status { margin-top:10px; font-size:.8rem }
+ul { padding-left:1.15em }
+.event-log { margin-bottom:0; padding:0; list-style:none }
+.event-log li { display:flex; gap:9px 15px; align-items:baseline; flex-wrap:wrap; padding:9px 0; border-bottom:1px solid #29414c; font-size:.82rem }
+.event-log li:last-child { border-bottom:0 }
+.event-log time { color:var(--muted); font: .72rem/1.4 var(--mono) }
+.shortcut { display:flex; flex-wrap:wrap; gap:12px; color:var(--muted); padding-top:12px; font-size:.8rem }
+.console-foot { margin-top:18px; color:var(--muted); font-size:.74rem; text-align:center }
+@media (max-width:780px) {
+  .command-grid,.detail-grid { grid-template-columns:1fr; gap:12px }
+  .column { gap:12px }
+  .command-grid { margin-top:16px }
+  .detail-grid { margin-top:12px }
+  .dial { width:min(100%,288px) }
+  .dial output { font-size:clamp(1.34rem,6.4vw,2.1rem) }
+  .masthead .eyebrow { display:none }
+  .ops { display:flex; flex-direction:column }
+  .ops .metrics { grid-template-columns:1fr 1fr; order:1 }
+  .ops .shortcut { order:2 }
+}
+@media (max-width:400px) {
+  main { padding:15px 12px 27px }
+  .masthead { padding-bottom:14px; gap:6px }
+  .identity { gap:8px }
+  .brand-symbol { width:34px;height:34px }
+  .pill { font-size:.57rem; padding:5px 7px }
+  .panel { padding:15px }
+  .dial { width:min(100%,268px) }
+  .clockline .metric { padding:7px 8px }
+  .clockline .metric dd { font-size:.69rem }
+}
+@media (prefers-reduced-motion:reduce) { .countdown[data-phase=simulated] { animation:none } }
 """
 
 
@@ -98,9 +216,12 @@ def page(body):
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>Dead Man Switch</title><style>{STYLE}</style></head><body>'
-            '<main><div class="eyebrow">Local console · simulation only</div>'
-            '<h1>Dead Man Switch</h1><p>Nothing is sent outside this device.</p>'
-            f'{body}</main></body></html>').encode("utf-8")
+            '<main><header class="masthead"><div class="identity">'
+            '<div class="brand-symbol" aria-hidden="true"><svg viewBox="0 0 24 24">'
+            '<circle cx="12" cy="12" r="9"/><path d="M6 12h3l2-4 2 8 2-4h3"/></svg></div>'
+            '<div><div class="eyebrow">Local owner console</div><h1>Dead Man Switch</h1></div></div>'
+            '<span class="pill">Simulation only</span></header>'
+            f'{body}<footer class="console-foot">Nothing is sent outside this device.</footer></main></body></html>').encode("utf-8")
 
 
 def utc(value):
@@ -336,16 +457,17 @@ class Handler(BaseHTTPRequestHandler):
         otp = ('<label for="otp">Authenticator code</label>'
                '<input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" '
                'pattern="[0-9]{6}" maxlength="6" required>') if self.server.totp_seed is not None else ""
-        self.respond(code, '<section class="panel"><h2>Sign in</h2>'
+        self.respond(code, '<section class="panel auth-panel"><div class="eyebrow">Owner access</div><h2>Sign in</h2>'
                      f'<p class="warning">{escape(message)}</p>'
                      '<form class="signin" method="post" action="/login">'
                      '<label for="key">Admin key</label>'
                      '<input type="password" id="key" name="key" autocomplete="current-password" required>'
-                     f'{otp}<button>Open console</button></form></section>')
+                     f'{otp}<button class="primary">Open console</button></form></section>')
 
     def button(self, switch, csrf, value, label):
+        tone = "primary" if value in {"arm", "check-in", "reset", "clear-halt"} else "danger" if value == "halt" else "quiet"
         return (f'<form method="post" action="{switch.prefix}/action"><input type="hidden" name="csrf" value="{csrf}">'
-                f'<button name="action" value="{value}">{label}</button></form>')
+                f'<button class="{tone}" name="action" value="{value}">{label}</button></form>')
 
     def outbox(self, switch, csrf, state, blocked, notices, receipts):
         if not notices:
@@ -423,14 +545,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def countdown_panel(self, switch):
         return (f'<section class="panel countdown" id="live-countdown" data-timer="{switch.prefix}/api/timer">'
+                '<div class="countdown-heading"><h2>Countdown</h2><span class="eyebrow">Live timing</span></div>'
                 '<div class="dial"><svg viewBox="0 0 100 100" aria-hidden="true">'
-                '<circle class="dial-track" cx="50" cy="50" r="45" />'
-                '<circle class="dial-progress" cx="50" cy="50" r="45" pathLength="100" stroke-dasharray="0 100" />'
-                '</svg><output id="counter" aria-live="off">--:--.---</output></div>'
-                '<div><div class="eyebrow">Live · simulation only</div><h2>Countdown</h2>'
-                '<p id="counter-phase" role="status">Waiting for server clock…</p>'
-                '<dl><dt>Server UTC</dt><dd id="counter-utc">—</dd>'
-                '<dt>Clock sync</dt><dd id="counter-sync">—</dd></dl></div>'
+                '<circle class="dial-ticks" cx="50" cy="50" r="47" pathLength="100" />'
+                '<circle class="dial-track" cx="50" cy="50" r="41" />'
+                '<circle class="dial-halo" cx="50" cy="50" r="36" />'
+                '<circle class="dial-progress" cx="50" cy="50" r="41" pathLength="100" stroke-dasharray="0 100" />'
+                '</svg><div class="dial-readout"><div class="eyebrow">Time remaining</div>'
+                '<output id="counter" aria-live="off">--:--.---</output>'
+                '<p id="counter-phase" role="status">Waiting for server clock…</p></div></div>'
+                '<dl class="clockline"><div class="metric"><dt>Server UTC</dt><dd id="counter-utc">—</dd></div>'
+                '<div class="metric"><dt>Clock sync</dt><dd id="counter-sync">—</dd></div></dl>'
                 '<script defer src="/countdown.js"></script></section>')
 
     def vault_enabled(self):
@@ -438,7 +563,7 @@ class Handler(BaseHTTPRequestHandler):
         return bool(host and host.split(":", 1)[0] in {"localhost", "127.0.0.1"})
 
     def vault_panel(self, switch, csrf):
-        title = '<section class="panel"><h2>Encrypted vault</h2>'
+        title = '<section class="panel" id="vault-panel"><div class="eyebrow">Private storage</div><h2>Encrypted vault</h2>'
         if not self.vault_enabled():
             return title + '<p>Locked on LAN HTTP. Open the console through an SSH tunnel at localhost.</p></section>'
         return (title + f'<div id="private-vault" data-api="{switch.prefix}/api/vault" data-csrf="{csrf}">'
@@ -543,7 +668,7 @@ class Handler(BaseHTTPRequestHandler):
             settings = ""
             if state == "paused" and not halted and not blocked:
                 settings = (
-                    f'<section class="panel"><h2>Timer settings</h2><form class="signin" method="post" action="{switch.prefix}/action">'
+                    f'<section class="panel" id="settings-panel"><div class="eyebrow">Configuration</div><h2>Timer settings</h2><form class="signin" method="post" action="{switch.prefix}/action">'
                     f'<input type="hidden" name="csrf" value="{csrf}">'
                     '<label for="interval">Check-in interval (seconds)</label>'
                     f'<input id="interval" name="interval" type="number" min="1" max="31536000" required value="{interval_seconds}">'
@@ -553,7 +678,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             buttons = "".join(self.button(switch, csrf, *control) for control in controls)
             buttons += self.button(switch, csrf, "logout", "Sign out")
-            journal = "".join(f"<li><time>{escape(utc(at))}</time> · {escape(kind.replace('_', ' '))}</li>"
+            journal = "".join(f"<li><time>{escape(utc(at))}</time><span>{escape(kind.replace('_', ' '))}</span></li>"
                               for at, kind in entries)
             outbox = self.outbox(switch, csrf, state, blocked, notices, receipts)
             warning = f'<p class="warning">Watcher stopped: {escape(blocked)}. Inspect the clock or database, then restart.</p>' if blocked else ""
@@ -562,16 +687,21 @@ class Handler(BaseHTTPRequestHandler):
                 links = "".join(
                     f'<li><a href="{item.url}"' + (' aria-current="page"' if item is switch else '')
                     + f'>{escape(item.label)}</a></li>' for item in self.server.switches.values())
-                nav = f'<nav aria-label="Switches"><h2>Switches</h2><ul>{links}</ul></nav>'
-            self.respond(200, nav + self.countdown_panel(switch) + f'<section class="panel"><h2>{name}</h2>'
-                         f'<p>Switch: <strong>{escape(switch.label)}</strong></p><p>{detail}</p>{warning}'
-                         f'<dl><dt>Deadline</dt><dd>{utc(deadline)}</dd><dt>Grace ends</dt><dd>{utc(grace)}</dd></dl>'
-                         f'<div class="controls">{buttons}<a class="button" href="{switch.url}">Refresh</a></div></section>'
-                         f'{settings}{self.vault_panel(switch, csrf)}'
-                         '<section class="panel"><h2>Simulated alert outbox</h2>'
+                nav = f'<nav class="switch-menu" aria-label="Switches"><span class="eyebrow">Switches</span><ul>{links}</ul></nav>'
+            self.respond(200, nav + '<div class="command-grid">' + self.countdown_panel(switch) +
+                         f'<section class="panel ops"><div class="eyebrow">Switch controls</div><h2>{name}</h2>'
+                         f'<p class="context-name">Switch: <strong>{escape(switch.label)}</strong></p><p>{detail}</p>{warning}'
+                         f'<dl class="metrics"><div class="metric"><dt>Deadline</dt><dd>{utc(deadline)}</dd></div>'
+                         f'<div class="metric"><dt>Grace ends</dt><dd>{utc(grace)}</dd></div></dl>'
+                         f'<div class="controls">{buttons}<a class="button" href="{switch.url}">Refresh</a></div>'
+                         '<nav class="shortcut" aria-label="Console sections"><a href="#outbox-panel">Alert outbox</a>'
+                         '<a href="#vault-panel">Vault</a><a href="#event-log">Event log</a></nav></section></div>'
+                         '<div class="detail-grid"><div class="column">'
+                         '<section class="panel" id="outbox-panel"><div class="eyebrow">Delivery rehearsal</div><h2>Simulated alert outbox</h2>'
                          '<p>Up to 15 completed simulations. These records are never delivered.</p>'
                          f'{outbox}</section>'
-                         f'<section class="panel"><h2>Recent events</h2><ul>{journal}</ul></section>')
+                         f'<section class="panel" id="event-log"><div class="eyebrow">Audit trail</div><h2>Recent events</h2><ul class="event-log">{journal}</ul></section>'
+                         f'</div><div class="column">{settings}{self.vault_panel(switch, csrf)}</div></div>')
         except (StateError, sqlite3.Error, OSError, ValueError, KeyError, OverflowError):
             self.respond(503, '<p>Database is unavailable or invalid. Run the local doctor command.</p>')
 

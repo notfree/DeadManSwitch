@@ -82,6 +82,14 @@ def exercise(url, key, width, height, seed, fixture):
         control("form.signin button", "/click", {})
         expect_text("Arm timer")
         expect_text("No simulated alerts yet.")
+        assert call("POST", route + "/execute/sync", {
+            "script": """const dial=document.querySelector('.dial').getBoundingClientRect();
+            const hero=document.querySelector('#live-countdown').getBoundingClientRect();
+            const vault=document.querySelector('#vault-panel').getBoundingClientRect();
+            const ops=document.querySelector('.ops').getBoundingClientRect();
+            return dial.width >= 240 && hero.top < vault.top &&
+                (innerWidth < 780 ? ops.top >= hero.bottom : ops.left >= hero.right);""", "args": [],
+        })
         expect_text("Vault ready.")
         passphrase = "synthetic vault passphrase for browser CI"
         control("#vault-pass", "/value", {"text": passphrase})

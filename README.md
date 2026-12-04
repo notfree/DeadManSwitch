@@ -83,7 +83,7 @@ do not keep an irreplaceable wallet seed or password here as your only copy.
 
 ### Live countdown and local JSON API
 
-The dial follows the selected switch, then shows the grace countdown. At zero it waits
+The countdown-first dashboard keeps the current switch and timer actions above the vault and log. The dial follows the selected switch, then shows the grace countdown. At zero it waits
 for the watchdog to confirm the phase change; the final screen shows **Sequence complete**.
 It never deletes anything or sends a message. The browser samples server UTC roughly
 every two seconds and interpolates with a monotonic clock. Millisecond display is not a
