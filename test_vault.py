@@ -36,6 +36,9 @@ class VaultTest(unittest.TestCase):
         self.assertIsNone(read_entries(self.other, item))
         with self.assertRaises(StateError):
             save_entry(self.db, original[:-1] + bytes([original[-1] ^ 1]))
+        duplicate_pair = original[:5] + os.urandom(16) + original[21:]
+        with self.assertRaisesRegex(StateError, "nonce must not be reused"):
+            save_entry(self.db, duplicate_pair)
         for _ in range(31):
             save_entry(self.db, self.envelope())
         with self.assertRaisesRegex(StateError, "full"):

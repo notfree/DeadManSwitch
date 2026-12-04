@@ -42,6 +42,11 @@ def save_entry(path, envelope):
             if existing[0] != envelope:
                 raise StateError("Vault entry already exists")
             return item  # safe retry after a dropped response
+        # 22 is the SQLite (1-based) salt offset; include the following IV.
+        # An exact retry was handled above, but distinct envelopes may not reuse a pair.
+        if db.execute("SELECT 1 FROM vault_entries WHERE substr(envelope,22,28)=?",
+                      (envelope[21:49],)).fetchone():
+            raise StateError("Encrypted vault salt and nonce must not be reused")
         if db.execute("SELECT count(*) FROM vault_entries").fetchone()[0] >= MAX_ENTRIES:
             raise StateError("Vault is full")
         db.execute("INSERT INTO vault_entries VALUES (?, ?)", (item, envelope))

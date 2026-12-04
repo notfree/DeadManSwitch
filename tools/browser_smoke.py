@@ -87,6 +87,14 @@ def exercise(url, key, width, height, seed, fixture):
             const hero=document.querySelector('#live-countdown').getBoundingClientRect();
             const vault=document.querySelector('#vault-panel').getBoundingClientRect();
             const ops=document.querySelector('.ops').getBoundingClientRect();
+            if (innerWidth >= 1150 && innerHeight >= 744) {
+                const log=document.querySelector('#event-log').getBoundingClientRect();
+                const outbox=document.querySelector('#outbox-panel').getBoundingClientRect();
+                const footer=document.querySelector('.console-foot').getBoundingClientRect();
+                return dial.width >= 240 && vault.left >= ops.right && log.top >= hero.bottom
+                    && outbox.bottom < innerHeight && vault.bottom < innerHeight && footer.bottom <= innerHeight
+                    && document.documentElement.scrollHeight <= innerHeight + 1;
+            }
             return dial.width >= 240 && hero.top < vault.top &&
                 (innerWidth < 780 ? ops.top >= hero.bottom : ops.left >= hero.right);""", "args": [],
         })

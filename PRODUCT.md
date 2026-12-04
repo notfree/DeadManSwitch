@@ -18,4 +18,6 @@ The product is a private, resilient service for scheduled check-ins and controll
 | Redundancy | Replicated state and object storage, regional failover, drills, measured RPO/RTO | Local snapshot and paused restore. No regional replication or recovery objective verified. |
 | Operations | Monitoring, backups, incident and disaster-recovery runbooks, compliance review | Local read-only health check and CI; no hosted operational guarantees. |
 
+See [security requirements and current status](SECURITY.md) for key custody, Argon2id and hosted TLS.
+
 Release order: isolated switches and authenticated check-ins; MFA and recovery; durable notification approvals and recipient enrollment; encrypted attachments and gated delivery through test sinks; then operational hardening and tested failover. No production recipients, credentials, public exposure, destructive actions or transactions are needed to test these releases.

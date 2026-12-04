@@ -2,7 +2,7 @@
 
 Local prototype for missed check-ins. **It never sends email, calls webhooks, reads secrets, publishes data, or deletes anything.** No third-party Python dependencies. The optional operator console listens on localhost only by default. Python 3.10+.
 
-See [product requirements and implementation status](PRODUCT.md) for the Retro-BBS SaaS scope.
+See [security requirements](SECURITY.md) and [product requirements and implementation status](PRODUCT.md) for the Retro-BBS SaaS scope.
 
 ## Local browser console
 
@@ -83,7 +83,7 @@ do not keep an irreplaceable wallet seed or password here as your only copy.
 
 ### Live countdown and local JSON API
 
-The countdown-first dashboard keeps the current switch and timer actions above the vault and log. The dial follows the selected switch, then shows the grace countdown. At zero it waits
+The desktop dashboard fits the countdown, controls, vault, outbox and event log in one screen at widths of at least 1150 and heights of at least 744 CSS pixels. Long lists scroll inside their panels. On smaller screens the same controls stack on a single page. The dial follows the selected switch, then shows the grace countdown. At zero it waits
 for the watchdog to confirm the phase change; the final screen shows **Sequence complete**.
 It never deletes anything or sends a message. The browser samples server UTC roughly
 every two seconds and interpolates with a monotonic clock. Millisecond display is not a

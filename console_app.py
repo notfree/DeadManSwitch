@@ -183,6 +183,53 @@ ul { padding-left:1.15em }
   .clockline .metric { padding:7px 8px }
   .clockline .metric dd { font-size:.69rem }
 }
+.operations-stack { min-width:0; display:grid; gap:12px; align-content:start }
+#vault-panel,#outbox-panel,#event-log,.operations-stack { scroll-margin-block:10px }
+@media (min-width:1150px) and (min-height:744px) {
+  main:has(.dashboard) { max-width:1600px; height:100dvh; display:flex; flex-direction:column; padding:16px 24px 10px }
+  .masthead { padding-bottom:11px; flex:none }
+  .switch-menu { margin:9px 0 0; flex:none }
+  .dashboard { flex:1 1 auto; min-height:0; display:grid; margin-top:11px; gap:12px;
+    grid-template-columns:minmax(0,1.47fr) minmax(0,1fr) minmax(0,1.06fr);
+    grid-template-rows:minmax(0,1fr) minmax(124px,22%);
+    grid-template-areas:"dial controls vault" "outbox log vault" }
+  .dashboard .command-grid,.dashboard .detail-grid,.dashboard .column { display:contents }
+  .dashboard .panel { padding:14px; border-radius:14px; min-height:0 }
+  .dashboard .countdown { grid-area:dial; grid-template-rows:auto minmax(0,1fr) auto; align-items:center }
+  .dashboard .dial { width:min(100%,clamp(222px,35vh,332px)) }
+  .dashboard .dial output { font-size:clamp(1.4rem,min(2.5vw,4vh),2.35rem) }
+  .dashboard .clockline .metric { padding:7px 9px }
+  .dashboard .clockline .metric dd { font-size:.73rem }
+  .operations-stack { grid-area:controls; overflow:auto; min-height:0; gap:8px; scrollbar-width:thin }
+  #vault-panel { grid-area:vault; overflow:auto }
+  #outbox-panel { grid-area:outbox; overflow:auto }
+  #event-log { grid-area:log; overflow:auto }
+  #vault-panel,#outbox-panel,#event-log { scrollbar-width:thin }
+  .dashboard #vault-panel p,.dashboard #outbox-panel p { font-size:.83rem; line-height:1.4 }
+  .dashboard .ops h2 { font-size:1.29rem }
+  .dashboard .ops p { font-size:.81rem }
+  .dashboard .ops .metrics { grid-template-columns:1fr 1fr; margin-top:10px }
+  .dashboard .ops .metric { padding:7px 8px }
+  .dashboard .ops .metric dd { font-size:.72rem }
+  .dashboard .ops .controls { margin-top:9px; gap:6px }
+  .dashboard .ops .controls button,.dashboard .ops .controls a { min-height:34px; padding:6px 9px; font-size:.79rem }
+  .dashboard .shortcut { display:none }
+  .dashboard #settings-panel .signin { grid-template-columns:1fr 1fr; gap:4px 7px; margin-top:3px; align-items:start }
+  .dashboard #settings-panel .signin label { font-size:.7rem }
+  .dashboard #settings-panel input { min-height:34px; padding:5px 8px; width:100% }
+  .dashboard #settings-panel label[for=interval] { grid-area:1/1 }
+  .dashboard #settings-panel #interval { grid-area:2/1 }
+  .dashboard #settings-panel label[for=grace] { grid-area:1/2 }
+  .dashboard #settings-panel #grace { grid-area:2/2 }
+  .dashboard #settings-panel button { grid-column:1/-1; min-height:30px; padding:4px 6px }
+  .dashboard #vault-controls .signin { gap:5px }
+  .dashboard #vault-controls input,.dashboard #vault-controls select,.dashboard #vault-controls button { min-height:34px; padding:5px 9px }
+  .dashboard #vault-controls label { margin-top:1px; line-height:1.3 }
+  .dashboard #vault-controls #vault-note { min-height:55px; height:76px; padding:7px 9px }
+  .dashboard .event-log { margin-top:3px }
+  .dashboard .event-log li { padding:5px 0; gap:4px 9px }
+  .console-foot { margin-top:5px; flex:none }
+}
 @media (prefers-reduced-motion:reduce) { .countdown[data-phase=simulated] { animation:none } }
 """
 
@@ -563,12 +610,12 @@ class Handler(BaseHTTPRequestHandler):
         return bool(host and host.split(":", 1)[0] in {"localhost", "127.0.0.1"})
 
     def vault_panel(self, switch, csrf):
-        title = '<section class="panel" id="vault-panel"><div class="eyebrow">Private storage</div><h2>Encrypted vault</h2>'
+        title = '<section class="panel" id="vault-panel" tabindex="0" aria-label="Encrypted vault"><div class="eyebrow">Private storage</div><h2>Encrypted vault</h2>'
         if not self.vault_enabled():
             return title + '<p>Locked on LAN HTTP. Open the console through an SSH tunnel at localhost.</p></section>'
         return (title + f'<div id="private-vault" data-api="{switch.prefix}/api/vault" data-csrf="{csrf}">'
                 '<p>Private notes or one file per entry, up to 1 MiB. Keep the passphrase separately; we cannot recover it. '
-                'Use test data until you have verified backups and secure access.</p>'
+                'Never store wallet seeds or private signing keys here.</p>'
                 '<fieldset id="vault-controls" disabled><div class="signin">'
                 '<label for="vault-pass">Vault passphrase</label>'
                 '<input id="vault-pass" type="password" autocomplete="off" maxlength="1024">'
@@ -688,20 +735,20 @@ class Handler(BaseHTTPRequestHandler):
                     f'<li><a href="{item.url}"' + (' aria-current="page"' if item is switch else '')
                     + f'>{escape(item.label)}</a></li>' for item in self.server.switches.values())
                 nav = f'<nav class="switch-menu" aria-label="Switches"><span class="eyebrow">Switches</span><ul>{links}</ul></nav>'
-            self.respond(200, nav + '<div class="command-grid">' + self.countdown_panel(switch) +
-                         f'<section class="panel ops"><div class="eyebrow">Switch controls</div><h2>{name}</h2>'
+            self.respond(200, nav + '<div class="dashboard"><div class="command-grid">' + self.countdown_panel(switch) +
+                         f'<div class="operations-stack" tabindex="0" aria-label="Switch controls and settings"><section class="panel ops"><div class="eyebrow">Switch controls</div><h2>{name}</h2>'
                          f'<p class="context-name">Switch: <strong>{escape(switch.label)}</strong></p><p>{detail}</p>{warning}'
                          f'<dl class="metrics"><div class="metric"><dt>Deadline</dt><dd>{utc(deadline)}</dd></div>'
                          f'<div class="metric"><dt>Grace ends</dt><dd>{utc(grace)}</dd></div></dl>'
                          f'<div class="controls">{buttons}<a class="button" href="{switch.url}">Refresh</a></div>'
                          '<nav class="shortcut" aria-label="Console sections"><a href="#outbox-panel">Alert outbox</a>'
-                         '<a href="#vault-panel">Vault</a><a href="#event-log">Event log</a></nav></section></div>'
+                         f'<a href="#vault-panel">Vault</a><a href="#event-log">Event log</a></nav></section>{settings}</div></div>'
                          '<div class="detail-grid"><div class="column">'
-                         '<section class="panel" id="outbox-panel"><div class="eyebrow">Delivery rehearsal</div><h2>Simulated alert outbox</h2>'
+                         '<section class="panel" id="outbox-panel" tabindex="0" aria-label="Simulated alert outbox"><div class="eyebrow">Delivery rehearsal</div><h2>Simulated alert outbox</h2>'
                          '<p>Up to 15 completed simulations. These records are never delivered.</p>'
                          f'{outbox}</section>'
-                         f'<section class="panel" id="event-log"><div class="eyebrow">Audit trail</div><h2>Recent events</h2><ul class="event-log">{journal}</ul></section>'
-                         f'</div><div class="column">{settings}{self.vault_panel(switch, csrf)}</div></div>')
+                         f'<section class="panel" id="event-log" tabindex="0" aria-label="Recent events"><div class="eyebrow">Audit trail</div><h2>Recent events</h2><ul class="event-log">{journal}</ul></section>'
+                         f'</div><div class="column">{self.vault_panel(switch, csrf)}</div></div></div>')
         except (StateError, sqlite3.Error, OSError, ValueError, KeyError, OverflowError):
             self.respond(503, '<p>Database is unavailable or invalid. Run the local doctor command.</p>')
 
