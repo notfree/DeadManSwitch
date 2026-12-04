@@ -1,6 +1,7 @@
 """Local-only check-in monitor. It never sends or releases anything."""
 import argparse
 import errno
+import hashlib
 import json
 import os
 import sqlite3
@@ -189,6 +190,49 @@ def review_alert(path, incident, decision, now):
         db.execute("INSERT INTO events(at, kind) VALUES (?, ?)", (now, "alert_" + decision))
         db.execute("UPDATE switch SET observed_at=? WHERE id=1", (now,))
     return decision
+
+
+# Fixed AES-GCM test fixture over public dummy text. Never generated from a vault
+# entry and never used as a real delivery payload.
+DEMO_ENVELOPE = bytes.fromhex(
+    "444d5344454d4f31111111111111111111111111f7024a7720adee744bf50cd40ba087ec"
+    "4b416a853530b35c9629fa7fd330da68490c6241a90327a01fdb7cec36e7487dce5629633249f4ecfc"
+)
+
+
+def rehearsal_receipt(db, incident):
+    """Read a local test receipt without querying the vault or a network."""
+    table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alert_rehearsal'"
+    ).fetchone()
+    if table and incident is not None:
+        row = db.execute("SELECT checksum FROM alert_rehearsal WHERE incident=?", (incident,)).fetchone()
+        return row[0] if row else None
+    return None
+
+
+def rehearse_alert(path, incident, now):
+    """Pass a fixed dummy envelope to a transactional local-only test sink."""
+    if type(incident) is not int or not 1 <= incident < 2**63 or not Path(path).is_file():
+        raise StateError("Invalid rehearsal incident")
+    with transaction(path) as db:
+        state = snapshot(db)
+        latest = outbox_rows(db)
+        if (state["state"] != "simulated" or state["halted"] or not latest or
+                latest[0][0] != incident or latest[0][2] != "approved"):
+            raise StateError("Only the current approved simulation can be rehearsed")
+        if now < state["observed_at"]:
+            raise StateError("Clock moved backwards; rehearsal canceled")
+        old = rehearsal_receipt(db, incident)
+        if old:
+            return old
+        db.execute("""CREATE TABLE IF NOT EXISTS alert_rehearsal (
+                       incident INTEGER PRIMARY KEY, envelope BLOB NOT NULL, checksum TEXT NOT NULL)""")
+        checksum = hashlib.sha256(DEMO_ENVELOPE).hexdigest()
+        db.execute("INSERT INTO alert_rehearsal VALUES (?, ?, ?)", (incident, DEMO_ENVELOPE, checksum))
+        db.execute("INSERT INTO events(at, kind) VALUES (?, 'alert_rehearsed_locally')", (now,))
+        db.execute("UPDATE switch SET observed_at=? WHERE id=1", (now,))
+        return checksum
 
 
 def copy_database(path, destination, *, restored_at=None):

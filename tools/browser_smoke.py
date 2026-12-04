@@ -128,6 +128,8 @@ def exercise(url, key, width, height, seed, fixture):
         expect_text("Sequence complete")
         control("button[value=approve-alert]", "/click", {})
         expect_text("Approved in simulation")
+        control("button[value=rehearse-alert]", "/click", {})
+        expect_text("Local rehearsal verified (nothing sent)")
         control("button[value=cancel-alert]", "/click", {})
         expect_text("Canceled")
         control('nav a[href="/"]', "/click", {})
