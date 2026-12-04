@@ -54,6 +54,10 @@ jobs:
           curl -fsS -c "$jar" -H "Origin: $base" --data-urlencode "key=$key" "$base/login"
           curl -fsS -b "$jar" "$base/" | grep -o 'Arm timer'
 
+      - name: Upgrade a disposable console to private access and retain its data
+        shell: bash
+        run: bash tools/private_upgrade_smoke.sh
+
       - name: Exercise console in Chrome
         if: ${{ !cancelled() }}
         run: python3 tools/browser_smoke.py

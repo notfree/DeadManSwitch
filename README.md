@@ -27,6 +27,36 @@ docker compose up -d
 
 The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the init and keygen commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
 
+### Upgrade an existing Docker install to private access
+
+Pause all switches first, and keep the admin console idle during the update. In
+the SSH session, run this **from your existing DeadManSwitch Git clone**, not
+from a new clone. Review the fetched version before running the helper:
+
+```bash
+git fetch origin main
+git show origin/main:tools/private-upgrade.sh | less
+git show origin/main:tools/private-upgrade.sh | bash -s -- origin/main
+```
+
+The helper stages a separate release, leaves local Git edits untouched, makes a
+private SQLite snapshot of each timer, and reuses the existing project, data
+volume and admin key. It does not delete old files, initialize databases, or
+automatically roll back to LAN mode. It is for a running Compose console with one
+named `/data` volume. First-time installs should use the default Compose steps above.
+
+The old LAN URL is intentionally replaced by `127.0.0.1:8765` on the server.
+From Windows PowerShell, use your usual SSH username and address, for example:
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 black1000@10.0.0.15
+```
+
+Keep PowerShell open and visit [http://127.0.0.1:8765](http://127.0.0.1:8765) in
+Windows. Use the same admin key. The private SSH tunnel carries the HTTP traffic.
+If local port 8765 is occupied, close the application using it before connecting;
+the console requires the loopback host and port that it was configured for.
+
 ### Local encrypted vault
 
 Open **Encrypted vault** in the owner console at `http://127.0.0.1:8765`, directly
