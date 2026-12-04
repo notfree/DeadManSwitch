@@ -1,5 +1,6 @@
 """Unit and command-line integration tests, with no real notifications."""
 import concurrent.futures
+from contextlib import closing
 import json
 import os
 import queue
@@ -74,7 +75,7 @@ class MonitorTest(unittest.TestCase):
         self.op("tick", 110)
         self.op("tick", 115)
         incident = self.op("events")[-1]["id"]
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(outbox_rows(db), [(incident, 115, None)])
         jobs = ("approved", "canceled") * 6
 
@@ -93,7 +94,7 @@ class MonitorTest(unittest.TestCase):
             review_alert(self.path, incident, "approved", 117)
         copied = self.path.with_name("copy.db")
         restore(self.path, copied, 119)
-        with sqlite3.connect(copied) as db:
+        with closing(sqlite3.connect(copied)) as db:
             self.assertEqual(outbox_rows(db), [(incident, 115, "canceled")])
         self.op("reset", 120)
         self.op("arm", 121)
@@ -112,7 +113,7 @@ class MonitorTest(unittest.TestCase):
         for decision in ("approved", "canceled"):
             with self.assertRaises(StateError):
                 review_alert(self.path, incident, decision, 116)
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(outbox_rows(db), [(incident, 115, None)])
 
     def test_downtime_cannot_skip_grace(self):
