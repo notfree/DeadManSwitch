@@ -49,6 +49,15 @@ def exercise(url, key, width, height, seed, fixture):
             element = call("POST", route + "/element", {"using": "css selector", "value": selector})
             call("POST", route + "/element/" + element["element-6066-11e4-a52e-4f735466cecf"] + suffix, args)
 
+        def click_vault(selector):
+            # The long console scrolls under mobile emulation. Invoke the
+            # native click handler without relying on viewport coordinates.
+            assert call("POST", route + "/execute/sync", {
+                "script": "const b=document.querySelector(arguments[0]);"
+                          "if(!b||b.matches(':disabled'))return false;b.click();return true;",
+                "args": [selector],
+            })
+
         def text():
             return call("POST", route + "/execute/sync",
                         {"script": "return document.querySelector('main').innerText", "args": []})
@@ -77,32 +86,34 @@ def exercise(url, key, width, height, seed, fixture):
         passphrase = "synthetic vault passphrase for browser CI"
         control("#vault-pass", "/value", {"text": passphrase})
         control("#vault-note", "/value", {"text": "synthetic browser vault note"})
-        control("#vault-save", "/click", {})
+        click_vault("#vault-save")
         expect_text("Encrypted entry saved.")
-        expect_text("Entry ")
+        assert call("POST", route + "/execute/sync", {
+            "script": "return document.querySelector('#vault-items').options.length", "args": [],
+        }) == 1
         control("#vault-pass", "/value", {"text": "wrong passphrase for browser CI"})
-        control("#vault-open", "/click", {})
+        click_vault("#vault-open")
         expect_text("Could not unlock.")
         control("#vault-pass", "/value", {"text": passphrase})
-        control("#vault-open", "/click", {})
+        click_vault("#vault-open")
         expect_text("Unlocked on this device only.")
         assert call("POST", route + "/execute/sync", {
             "script": "return document.querySelector('#vault-output').value", "args": [],
         }) == "synthetic browser vault note"
-        control("#vault-lock", "/click", {})
+        click_vault("#vault-lock")
         expect_text("Plaintext cleared")
         control("#vault-pass", "/value", {"text": passphrase})
         control("#vault-file", "/value", {"text": str(fixture)})
-        control("#vault-save", "/click", {})
+        click_vault("#vault-save")
         expect_text("Encrypted entry saved.")
         control("#vault-pass", "/value", {"text": passphrase})
-        control("#vault-open", "/click", {})
+        click_vault("#vault-open")
         expect_text("Download decrypted file")
         assert call("POST", route + "/execute/sync", {
             "script": "return document.querySelector('#vault-download').href.startsWith('blob:')",
             "args": [],
         })
-        control("#vault-lock", "/click", {})
+        click_vault("#vault-lock")
         expect_text("Plaintext cleared")
         control('a[href="/switches/backup"]', "/click", {})
         expect_text("Switch: Backup monitor")

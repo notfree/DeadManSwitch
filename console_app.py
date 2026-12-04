@@ -64,7 +64,8 @@ button.secondary,a.button{background:#27352c;color:#edf5ed}input,textarea,select
 @media(prefers-reduced-motion:reduce){.countdown[data-phase=simulated]{animation:none}}
 .countdown dd{font-family:ui-monospace,monospace}
 @media(max-width:560px){.countdown{grid-template-columns:1fr}.dial{width:min(100%,210px);margin:auto}}
-a{color:#bcf0bf}form.signin{display:grid;gap:12px;max-width:360px}ul{padding-left:1.25em}
+a{color:#bcf0bf}.signin{display:grid;gap:12px;max-width:360px}ul{padding-left:1.25em}
+#vault-controls{min-width:0;border:0;margin:0;padding:0}#vault-controls input,#vault-controls select{width:100%}
 """
 
 

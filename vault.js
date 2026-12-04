@@ -58,6 +58,7 @@
     if (selectId) get("items").value = selectId;
   }
   async function save() {
+    status("Encrypting entry…");
     const passphrase = get("pass").value;
     if (passphrase.length < 16) throw new Error("Use a unique passphrase of at least 16 characters.");
     const file = get("file").files[0];
@@ -84,8 +85,10 @@
     const blob = new Blob([header, encrypted], {type:"application/octet-stream"});
     const result = await (await request("", {method:"POST", body:blob,
       headers:{"Content-Type":"application/octet-stream", "X-DMS-CSRF":root.dataset.csrf}})).json();
-    status("Encrypted entry saved.");
-    try { await refresh(result.id); } catch { status("Entry saved; reload to see it in the list."); }
+    try {
+      await refresh(result.id);
+      status("Encrypted entry saved.");
+    } catch { status("Entry saved; reload to see it in the list."); }
   }
   async function open() {
     const id = get("items").value;
