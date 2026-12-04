@@ -11,6 +11,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from deadman import init, operate
+from mobile_checkin import issue
 from owner_totp import code_for_counter, enroll, read_seed
 
 DRIVER_PORT = 9515
@@ -30,7 +31,7 @@ def call(method, target, params=None):
         conn.close()
 
 
-def exercise(url, key, width, height, seed, fixture):
+def exercise(url, key, width, height, seed, fixture, db):
     caps = {"capabilities": {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": {
         "args": ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
                  "--disable-background-networking", "--disable-default-apps"],
@@ -167,6 +168,19 @@ def exercise(url, key, width, height, seed, fixture):
         })
         control("button[value=logout]", "/click", {})
         expect_text("Sign in")
+        if width < 500:
+            operate(db, "arm", int(time.time()))
+            manual = issue(db, "manual", 60)
+            call("POST", route + "/url", {"url": url + "/mobile/"})
+            expect_text("תיקוף מהטלפון")
+            assert call("POST", route + "/execute/sync", {
+                "script": "return document.documentElement.scrollWidth <= innerWidth && !!document.querySelector('link[rel=manifest]')",
+                "args": [],
+            })
+            control("#manual", "/value", {"text": manual})
+            control('form[action="/mobile/check-in"] button', "/click", {})
+            expect_text("התיקוף אושר")
+            assert operate(db, "events", 0)[-1]["kind"] == "phone_check_in_manual"
     finally:
         call("DELETE", route)
 
@@ -193,7 +207,7 @@ def run_at_size(width, height, *, mfa=False):
         fd = os.open(keyfile, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="ascii") as f:
             f.write(key)
-        extra = []
+        extra = ["--mobile"] if width < 500 else []
         seed = None
         if mfa:
             seedfile = root / "owner-totp.key"
@@ -219,7 +233,7 @@ def run_at_size(width, height, *, mfa=False):
                 raise AssertionError("ChromeDriver did not start")
             fixture = root / "synthetic-private-name.txt"
             fixture.write_bytes(b"synthetic vault binary data")
-            exercise(url, key, width, height, seed, fixture)
+            exercise(url, key, width, height, seed, fixture, db)
             data = db.read_bytes()
             assert b"DMSV1" in data and b"synthetic browser vault note" not in data
             assert b"synthetic vault passphrase for browser CI" not in data

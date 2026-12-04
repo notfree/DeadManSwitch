@@ -29,7 +29,8 @@ work="$(mktemp -d "$state_home/${release:0:12}.XXXXXXXX")"
 # The staging directory is private. Preserve tracked file modes inside it so
 # Docker's unprivileged runtime user can read the packaged Python/JS files.
 git archive "$release" | tar -x -p -f - -C "$work"
-for name in DMS_SWITCHES_FILE DMS_TOTP_FILE DMS_CHECKIN_KEY_FILE; do
+for name in DMS_SWITCHES_FILE DMS_TOTP_FILE DMS_CHECKIN_KEY_FILE DMS_MOBILE DMS_MOBILE_HOST \
+  DMS_MOBILE_TOTP_FILE DMS_INBOUND_BRIDGE_KEY_FILE DMS_SMS_NUMBER; do
   prior="$(docker exec "$old" python -c 'import os,sys;print(os.getenv(sys.argv[1], ""))' "$name")"
   printf -v "$name" '%s' "$prior"
   export "$name"
@@ -55,7 +56,8 @@ from deadman import doctor
 from owner_totp import read_seed
 read_key("/data/admin.key")
 for variable, check in (("DMS_SWITCHES_FILE", read_switches), ("DMS_TOTP_FILE", read_seed),
-                        ("DMS_CHECKIN_KEY_FILE", read_key)):
+                        ("DMS_CHECKIN_KEY_FILE", read_key), ("DMS_MOBILE_TOTP_FILE", read_seed),
+                        ("DMS_INBOUND_BRIDGE_KEY_FILE", read_key)):
     if os.environ.get(variable):
         check(os.environ[variable])
 if not doctor("/data/deadman.sqlite3")["ok"]:

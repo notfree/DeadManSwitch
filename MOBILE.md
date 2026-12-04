@@ -1,0 +1,95 @@
+# Check in from a phone
+
+The Hebrew, single-screen app at `/mobile/` renews the **primary** timer. It
+does not sign you in to the dashboard, give access to the vault, notify any
+recipient, or change how expiration works. The phone must be online. A manual
+or Authenticator submission displays confirmation and the next deadline after
+the server commits. For SMS/email, check the owner event log for
+`phone check in sms` or `phone check in email`; sending a message is not proof.
+The app does not send acknowledgement messages.
+
+## Local setup (use a disposable switch first)
+
+1. Keep Docker bound to `127.0.0.1:8765`. After upgrading, use the active
+   Compose project and the same data volume. Pause old switches before any
+   planned restart.
+2. Set `DMS_MOBILE=1` in that project's environment and recreate the console.
+   Open `http://127.0.0.1:8765/mobile/` on the host or through the private
+   SSH tunnel. The regular dashboard stays unchanged when the feature is off.
+3. Arm the primary switch. In the authenticated owner console, open **Generate
+   a one-time phone code**, select **MANUAL**, and save the resulting code
+   privately. Paste it in the phone page. Codes are created per channel for
+   the current timer cycle and expire after an hour or when a check-in starts
+   the next cycle, whichever comes first. Generating a replacement revokes
+   the previous code for that channel. They cannot restart a paused switch or
+   revive a switch after grace expires.
+4. For Google Authenticator, generate a *separate* check-in seed as the existing
+   Docker service user:
+   `docker compose exec -T console python /app/console_app.py totp-enroll --out /data/mobile-totp.key`.
+   Enter the displayed setup key privately in Google Authenticator as
+   **Time-based** and label it **DMS Check-in**. Set
+   `DMS_MOBILE_TOTP_FILE=/data/mobile-totp.key` in Compose and recreate the
+   console. A valid code can only be used once; five failed attempts per minute
+   or twenty per hour causes a temporary lockout of this option. Do not use
+   the dashboard login seed or copy either seed into Git, messages or DB backups.
+
+## Phone access over HTTPS
+
+Use a dedicated HTTPS hostname and a private VPN/access gateway. Set
+`DMS_MOBILE_HOST` to the exact lowercase hostname (no scheme or port). Have your
+proxy on the server forward only GET requests for `/mobile/`,
+`/mobile/manifest.webmanifest`, `/mobile/icon-192.png`, and `/mobile/icon-512.png`,
+and POST requests for `/mobile/check-in`, to `127.0.0.1:8765`; overwrite the
+upstream Host with that exact hostname. Do **not** forward the dashboard,
+`/v1/inbound-check-in`, or the machine API, and never open the raw backend port.
+Require TLS 1.3 on the phone connection, use hybrid key exchange where your
+edge supports it, and validate both TLS connections independently when using
+a CDN. Terminate the final proxy connection on the same host as the backend;
+the final loopback hop is HTTP. Do not transmit codes over plain LAN HTTP.
+
+After verifying the HTTPS connection on your phone, open the web app in a
+supporting browser and choose **Install** or **Add to Home Screen**. This is a
+web app, not a Play Store APK. It does not cache secrets or provide offline
+check-in. Disable any proxy caching, request-body logging and request recording.
+
+## SMS and email intake
+
+This repository contains a checked, authenticated receiver and a local adapter.
+It does **not** provision either the modem or the mailbox. Do not describe
+these channels as live until an approved dummy message has completed the
+journey from sender to the server journal.
+
+- Generate a distinct bridge credential with
+  `docker compose exec -T console python /app/console_app.py keygen --out /data/inbound-bridge.key`.
+  This prints the key; handle it only in a private terminal. Configure
+  `DMS_INBOUND_BRIDGE_KEY_FILE=/data/inbound-bridge.key`, and provision the same
+  credential in a private file readable by the trusted local adapter. This
+  credential cannot grant owner or machine API access.
+- **SMS:** set `DMS_SMS_NUMBER` to the actual inbound modem phone number in E.164
+  format. `sms.saasi.club` is a host, not a number. The trusted gateway adapter
+  should subscribe to the gateway's `on_sms_received` webhook, with HMAC
+  enabled and verified against the provider's actual header and raw-body
+  format. An authenticated `GET /api/messages` is a diagnostic fallback; do
+  not poll an entire shared inbox just to receive check-ins. Do not use the
+  gateway send or delete API. Route only the configured
+  modem/account's eligible messages to `python3 inbound_bridge.py sms --key-file PATH`
+  on the DMS host (SMS text on stdin); or call `deliver_local("sms", text, key)`.
+  Do not accept an unauthenticated public webhook, rely on claimed sender ID,
+  or collect unrelated messages.
+- **Email:** route the real SMTP envelope recipient `DMS@saasi.club` to the local
+  adapter from a trusted mail system. Use
+  `python3 inbound_bridge.py email --key-file PATH` with an RFC 5322 message on
+  stdin. The adapter requires the subject `DMS CHECK-IN` and an exact plain-text
+  line with the issued code; do not append a signature. A mailbox-only host
+  still needs an authorized mail delivery/IMAP adapter. Do not infer the
+  envelope recipient from the untrusted `To` header. Do not auto-reply with
+  codes or errors.
+- Generate **SMS** or **EMAIL** codes in the owner console; send exactly the
+  generated `DMS CHECK-IN <code>` line by the matching channel. These are
+  single-use, high-entropy recovery codes, not passwords or vault keys. Prefer
+  the authenticator: SMS and email can be intercepted and their history may
+  retain spent codes.
+- Adapter exit status 0 is confirmed check-in, 65 is rejection, and 75 is
+  a service/configuration failure. Keep logs free of keys and message bodies.
+  A retry after an uncertain acknowledgement may be rejected because the
+  first check-in succeeded; check the event log before issuing a fresh code.

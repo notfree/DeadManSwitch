@@ -22,6 +22,7 @@ import time
 from urllib.parse import parse_qs
 
 from deadman import StateError, doctor, is_halted, operate, outbox_rows, poll_watch, rehearse_alert, rehearsal_receipt, review_alert, snapshot, watcher_lock
+import mobile_checkin as mobile
 from owner_totp import accept_once, enroll, read_seed
 from vault_store import MAX_ENTRY, read_entries, save_entry
 
@@ -333,11 +334,17 @@ class Console(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, address, switches, key, totp_seed=None):
+    def __init__(self, address, switches, key, totp_seed=None, *, mobile_enabled=False,
+                 mobile_host=None, mobile_seed=None, bridge_key=None, sms_number=None):
         super().__init__(address, Handler)
         self.switches = {switch.slug: switch for switch in switches}
         self.key = key
         self.totp_seed = totp_seed
+        self.mobile_enabled = mobile_enabled
+        self.mobile_host = mobile_host
+        self.mobile_seed = mobile_seed
+        self.bridge_key = bridge_key
+        self.sms_number = sms_number
         self.sessions = {}
         self.failures = deque()
         self.auth_lock = threading.Lock()
@@ -473,14 +480,14 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, code, body="", location=None, cookie=None, *, content_type="text/html"):
         data = body if isinstance(body, bytes) else page(body) if body else b""
         self.send_response(code)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Type", content_type if content_type.startswith("image/") else content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
-                         "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+                         "img-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         if location:
             self.send_header("Location", location)
         if cookie:
@@ -668,7 +675,77 @@ class Handler(BaseHTTPRequestHandler):
         except (sqlite3.Error, OSError):
             self.send_json(503, {"error": "Vault unavailable"})
 
+    def mobile_host(self):
+        """Identify the isolated app domain without widening the console host allowlist."""
+        return bool(self.server.mobile_host and self.headers.get_all("Host", []) == [self.server.mobile_host])
+
+    def mobile_screen(self, status=200, message="", deadline=None):
+        return self.respond(status, mobile.mobile_page(
+            self.server.mobile_seed is not None, self.server.bridge_key is not None,
+            self.server.sms_number, message, utc(deadline) if deadline is not None else None))
+
+    def mobile_get(self):
+        if not self.server.mobile_enabled or self.path == "/v1/inbound-check-in":
+            return self.respond(404)
+        if self.path == "/mobile/manifest.webmanifest":
+            return self.respond(200, mobile.manifest(), content_type="application/manifest+json")
+        if self.path in ("/mobile/icon-192.png", "/mobile/icon-512.png"):
+            try:
+                data = Path(__file__).with_name(self.path.rsplit("/", 1)[1].replace("icon", "mobile-icon")).read_bytes()
+            except OSError:
+                return self.respond(503)
+            return self.respond(200, data, content_type="image/png")
+        if self.path == "/mobile/":
+            return self.mobile_screen()
+        return self.respond(404)
+
+    def mobile_post(self, external):
+        """Use a check-in-only proof; never mint an administrative session."""
+        if not self.server.mobile_enabled:
+            return self.respond(404)
+        inbound = self.path == "/v1/inbound-check-in"
+        origin = self.headers.get_all("Origin", [])
+        if inbound:
+            key = self.server.bridge_key
+            if external or key is None:
+                return self.respond(404)
+            auth = self.headers.get_all("Authorization", [])
+            if origin or len(auth) != 1 or not hmac.compare_digest(auth[0].encode(), b"Bearer " + key):
+                return self.send_json(403, {"checked_in": False})
+        elif self.path == "/mobile/check-in":
+            expected = "https://" + self.server.mobile_host if external else "http://" + self.host()
+            if origin != [expected]:
+                return self.respond(403)
+        else:
+            return self.respond(404)
+        switch = self.server.switches[""]
+        try:
+            if inbound:
+                method, code = mobile.read_payload(self, "application/json", mobile.inbound_fields)
+            else:
+                method, code = mobile.read_payload(self, "application/x-www-form-urlencoded", mobile.form_fields)
+                if method not in ("manual", "totp"):
+                    raise ValueError
+            status, deadline = (503, None) if switch.watch_error else mobile.submit(
+                switch.path, method, code, self.server.mobile_seed)
+        except (ValueError, OSError) as exc:
+            status, deadline = (400 if isinstance(exc, ValueError) else 503), None
+        except (sqlite3.Error, StateError):
+            status, deadline = 503, None
+        if inbound:
+            return self.send_json(status, {"checked_in": status == 200, "deadline": deadline})
+        messages = {200: "התיקוף אושר. הטיימר חודש.", 400: "הטופס לא תקין.",
+                    403: "הקוד שגוי, פג תוקף או שכבר נעשה בו שימוש.",
+                    409: "הטיימר לא מקבל תיקוף כרגע. בדוק את מצבו במסך הניהול.",
+                    429: "יותר מדי ניסיונות. נסה שוב מאוחר יותר או השתמש בקוד תיקוף.",
+                    503: "אי אפשר לאשר תיקוף כרגע. לא התקבל אישור."}
+        return self.mobile_screen(status, messages[status], deadline)
+
     def do_GET(self):
+        if self.mobile_host():
+            return self.mobile_get() if self.path in mobile.ROUTES else self.respond(404)
+        if self.host() and self.path in mobile.ROUTES:
+            return self.mobile_get()
         if not self.host():
             return self.respond(400, "<p>Use the configured local URL.</p>")
         if self.path in ("/countdown.js", "/vault.js"):
@@ -725,6 +802,18 @@ class Handler(BaseHTTPRequestHandler):
                 )
             buttons = "".join(self.button(switch, csrf, *control) for control in controls)
             buttons += self.button(switch, csrf, "logout", "Sign out")
+            mobile_setup = ""
+            if self.server.mobile_enabled and not switch.slug:
+                mobile_setup = '<p><a href="/mobile/">Phone check-in</a></p>'
+                if state in ("armed", "grace") and not blocked:
+                    channels = ("manual", "sms", "email") if self.server.bridge_key else ("manual",)
+                    options = "".join(f'<option value="{key}">{key.upper()}</option>' for key in channels)
+                    mobile_setup += (f'<details><summary>Generate a one-time phone code</summary>'
+                                     f'<form class="signin" method="post" action="/action">'
+                                     f'<input type="hidden" name="csrf" value="{csrf}">'
+                                     f'<label for="phone-channel">Channel</label>'
+                                     f'<select id="phone-channel" name="channel">{options}</select>'
+                                     '<button name="action" value="issue-mobile-code">Generate code</button></form></details>')
             journal = "".join(f"<li><time>{escape(utc(at))}</time><span>{escape(kind.replace('_', ' '))}</span></li>"
                               for at, kind in entries)
             outbox = self.outbox(switch, csrf, state, blocked, notices, receipts)
@@ -740,7 +829,7 @@ class Handler(BaseHTTPRequestHandler):
                          f'<p class="context-name">Switch: <strong>{escape(switch.label)}</strong></p><p>{detail}</p>{warning}'
                          f'<dl class="metrics"><div class="metric"><dt>Deadline</dt><dd>{utc(deadline)}</dd></div>'
                          f'<div class="metric"><dt>Grace ends</dt><dd>{utc(grace)}</dd></div></dl>'
-                         f'<div class="controls">{buttons}<a class="button" href="{switch.url}">Refresh</a></div>'
+                         f'<div class="controls">{buttons}<a class="button" href="{switch.url}">Refresh</a></div>{mobile_setup}'
                          '<nav class="shortcut" aria-label="Console sections"><a href="#outbox-panel">Alert outbox</a>'
                          f'<a href="#vault-panel">Vault</a><a href="#event-log">Event log</a></nav></section>{settings}</div></div>'
                          '<div class="detail-grid"><div class="column">'
@@ -775,6 +864,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.respond(204)
 
     def do_POST(self):
+        if self.mobile_host():
+            return self.mobile_post(True) if self.path in mobile.ROUTES else self.respond(404)
+        if self.host() and self.path in mobile.ROUTES:
+            return self.mobile_post(False)
         machine = self.select_switch("/v1/check-in", "/v1/check-in")
         if machine is not None:
             return self.api_check_in(machine)
@@ -832,11 +925,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(303, location="/", cookie=(
                 "dms_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"))
         if action not in {"arm", "check-in", "pause", "reset", "halt", "clear-halt", "configure",
-                           "approve-alert", "cancel-alert", "rehearse-alert"}:
+                           "approve-alert", "cancel-alert", "rehearse-alert", "issue-mobile-code"}:
             return self.respond(400, "<p>Unknown action.</p>")
         if switch.watch_error and action not in {"pause", "halt", "cancel-alert"}:
             return self.respond(409, f'<p>Restart the watcher before trying this action.</p><a href="{switch.url}">Back</a>')
         try:
+            if action == "issue-mobile-code":
+                channel, *extra = fields.get("channel", [""])
+                allowed = ("manual", "sms", "email") if self.server.bridge_key else ("manual",)
+                if extra or not self.server.mobile_enabled or switch.slug or channel not in allowed:
+                    return self.respond(400, "<p>Channel not available.</p>")
+                code = mobile.issue(switch.path, channel, 3600)
+                return self.respond(200, f'<section class="panel"><h2>One-time phone code</h2>'
+                                    f'<p><code>{escape(code)}</code></p>'
+                                    '<p>Valid for up to one hour, until the current timer is renewed, '
+                                    'or until a replacement code is generated for this channel. '
+                                    'Keep it private. Do not send a manual code by SMS or email.</p>'
+                                    '<a href="/">Return to owner console</a></section>')
             timing = {}
             if action == "configure":
                 for name in ("interval", "grace"):
@@ -863,7 +968,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def running_console(db, key, address, poll, *, checkin_key=None, switches=(), totp_seed=None):
+def running_console(db, key, address, poll, *, checkin_key=None, switches=(), totp_seed=None,
+                    mobile_enabled=False, mobile_host=None, mobile_seed=None, bridge_key=None, sms_number=None):
     """Validate independent databases and secrets before starting watchers."""
     switches = [LocalSwitch("", "Primary", Path(db), checkin_key), *switches]
     seen_ids, seen_paths, seen_files = set(), set(), set()
@@ -883,13 +989,26 @@ def running_console(db, key, address, poll, *, checkin_key=None, switches=(), to
             if switch.checkin_key in keys:
                 raise StateError("Each check-in key must be different from the admin key and all other check-in keys")
             keys.add(switch.checkin_key)
+    if mobile_host and (not re.fullmatch(
+            r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]",
+            mobile_host) or mobile_host.endswith(".localhost")):
+        raise StateError("Phone app host must be a separate lowercase HTTPS hostname")
+    if sms_number and not re.fullmatch(r"\+[1-9][0-9]{5,14}", sms_number):
+        raise StateError("SMS destination must be a phone number in international E.164 format")
+    if mobile_seed is not None and mobile_seed == totp_seed:
+        raise StateError("Phone authenticator seed must differ from the owner login seed")
+    if bridge_key is not None and bridge_key in keys:
+        raise StateError("Inbound bridge key must be different from owner and machine keys")
     with ExitStack() as stack:
         for switch in switches:
             source = stack.enter_context(watcher_lock(switch.path))
             report = doctor(source)
             if not report["ok"]:
                 raise StateError("; ".join(report["issues"]))
-        http = stack.enter_context(Console(address, switches, key, totp_seed))
+        http = stack.enter_context(Console(
+            address, switches, key, totp_seed, mobile_enabled=mobile_enabled,
+            mobile_host=mobile_host if mobile_enabled else None, mobile_seed=mobile_seed,
+            bridge_key=bridge_key, sms_number=sms_number))
         workers = []
         try:
             for switch in switches:
@@ -919,6 +1038,13 @@ def main(argv=None):
                        help="JSON registry of additional local switches")
     serve.add_argument("--totp-file", default=os.environ.get("DMS_TOTP_FILE"),
                        help="require an authenticator code in addition to the owner key")
+    serve.add_argument("--mobile", action="store_true", default=os.environ.get("DMS_MOBILE") == "1",
+                       help="enable the isolated phone check-in view")
+    serve.add_argument("--mobile-host", default=os.environ.get("DMS_MOBILE_HOST"),
+                       help="dedicated public-facing HTTPS hostname behind a private proxy")
+    serve.add_argument("--mobile-totp-file", default=os.environ.get("DMS_MOBILE_TOTP_FILE"))
+    serve.add_argument("--inbound-bridge-key-file", default=os.environ.get("DMS_INBOUND_BRIDGE_KEY_FILE"))
+    serve.add_argument("--sms-number", default=os.environ.get("DMS_SMS_NUMBER"))
     serve.add_argument("--port", default=8765, type=int)
     serve.add_argument("--poll", default=1, type=int, choices=range(1, 61), metavar="{1..60}")
     serve.add_argument("--container-listen", action="store_true",
@@ -936,7 +1062,11 @@ def main(argv=None):
         switches = read_switches(a.switches_file) if a.switches_file else []
         totp_seed = read_seed(a.totp_file) if a.totp_file else None
         with running_console(a.db, read_key(a.key_file), (bind, a.port), a.poll,
-                             checkin_key=checkin_key, switches=switches, totp_seed=totp_seed) as http:
+                             checkin_key=checkin_key, switches=switches, totp_seed=totp_seed,
+                             mobile_enabled=a.mobile, mobile_host=a.mobile_host,
+                             mobile_seed=read_seed(a.mobile_totp_file) if a.mobile_totp_file else None,
+                             bridge_key=read_key(a.inbound_bridge_key_file) if a.inbound_bridge_key_file else None,
+                             sms_number=a.sms_number) as http:
             print(f"Local console: http://127.0.0.1:{http.server_port}", flush=True)
             http.serve_forever()
         return 0

@@ -45,6 +45,12 @@ def code_for_counter(seed, counter, digits=6):
 
 def accept_once(db_path, seed, supplied, now):
     """Accept the current or previous time step once, including across restarts."""
+    with transaction(db_path) as db:
+        return accept_in_transaction(db, seed, supplied, now)
+
+
+def accept_in_transaction(db, seed, supplied, now):
+    """Consume a valid TOTP as part of the caller's transaction."""
     if not re.fullmatch(r"[0-9]{6}", supplied) or now < 0:
         return False
     counter = int(now) // 30
@@ -55,11 +61,10 @@ def accept_once(db_path, seed, supplied, now):
     if matching is None:
         return False
     identity = hashlib.sha256(seed).hexdigest()  # seed has 160 random bits; never store it in SQLite
-    with transaction(db_path) as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS owner_totp_use
-                      (seed_id TEXT PRIMARY KEY, last_step INTEGER NOT NULL)""")
-        consumed = db.execute("""INSERT INTO owner_totp_use VALUES (?, ?)
-                                  ON CONFLICT(seed_id) DO UPDATE SET last_step=excluded.last_step
-                                  WHERE excluded.last_step > owner_totp_use.last_step""",
-                              (identity, matching))
-        return consumed.rowcount == 1
+    db.execute("""CREATE TABLE IF NOT EXISTS owner_totp_use
+                  (seed_id TEXT PRIMARY KEY, last_step INTEGER NOT NULL)""")
+    consumed = db.execute("""INSERT INTO owner_totp_use VALUES (?, ?)
+                              ON CONFLICT(seed_id) DO UPDATE SET last_step=excluded.last_step
+                              WHERE excluded.last_step > owner_totp_use.last_step""",
+                          (identity, matching))
+    return consumed.rowcount == 1

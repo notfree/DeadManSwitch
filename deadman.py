@@ -80,6 +80,23 @@ def snapshot(db):
     return {"mode": "simulation", "halted": is_halted(db), **state}
 
 
+def check_in_deadline(row, now):
+    """Check eligibility before extending a deadline, even between watcher polls."""
+    if (row["halted"] or row["state"] not in ("armed", "grace") or
+            now < row["observed_at"] or
+            (row["state"] == "grace" and now >= row["grace_ends"])):
+        raise StateError("check-in is unavailable; inspect the switch state")
+    return now + row["interval_seconds"]
+
+
+def record_check_in(db, now, deadline):
+    """Renew the timer and journal it in the caller's transaction."""
+    db.execute("""UPDATE switch SET state='armed', observed_at=?, deadline=?, grace_ends=NULL
+                  WHERE id=1""", (now, deadline))
+    db.execute("INSERT INTO events(at, kind) VALUES (?, 'checked_in')", (now,))
+    return snapshot(db)
+
+
 def operate(path, command, now, *, interval=None, grace=None):
     """Apply one explicit state transition and return the committed snapshot."""
     if not Path(path).is_file():
@@ -118,8 +135,8 @@ def operate(path, command, now, *, interval=None, grace=None):
             if row["halted"]:
                 raise StateError("clear the halt before arming")
             state, deadline, grace_ends, event = "armed", now + row["interval_seconds"], None, "armed"
-        elif command == "check-in" and state in ("armed", "grace"):
-            state, deadline, grace_ends, event = "armed", now + row["interval_seconds"], None, "checked_in"
+        elif command == "check-in":
+            return record_check_in(db, now, check_in_deadline(row, now))
         elif command == "pause" and state in ("armed", "grace"):
             state, deadline, grace_ends, event = "paused", None, None, "paused"
         elif command == "clock-jump-pause":

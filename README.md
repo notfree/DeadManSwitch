@@ -248,3 +248,10 @@ python3 deadman.py --db demo.sqlite3 doctor
 ```sh
 python3 -m unittest -v
 ```
+
+### Phone check-in
+
+The optional [phone check-in app](MOBILE.md) renews the primary timer with a
+one-time code or Google Authenticator, with a private intake adapter for SMS
+and email. It does not grant access to the dashboard or vault, and message
+providers are not configured by default.
