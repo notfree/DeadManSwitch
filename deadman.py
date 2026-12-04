@@ -138,6 +138,52 @@ def operate(path, command, now, *, interval=None, grace=None):
         return snapshot(db)
 
 
+def outbox_rows(db):
+    """Return recent synthetic incidents plus optional local review records."""
+    table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alert_review'"
+    ).fetchone()
+    if table:
+        return db.execute("""SELECT e.id, e.at, r.decision FROM events AS e
+                             LEFT JOIN alert_review AS r ON r.incident=e.id
+                             WHERE e.kind='would_notify' ORDER BY e.id DESC LIMIT 15""").fetchall()
+    return db.execute("""SELECT id, at, NULL FROM events WHERE kind='would_notify'
+                         ORDER BY id DESC LIMIT 15""").fetchall()
+
+
+def review_alert(path, incident, decision, now):
+    """Record a simulated approval or cancellation; there is no sender."""
+    if (type(incident) is not int or not 1 <= incident < 2**63 or
+            decision not in ("approved", "canceled")):
+        raise StateError("Invalid alert review")
+    if not Path(path).is_file():
+        raise StateError("database not found; run init first")
+    with transaction(path) as db:
+        current = snapshot(db)
+        latest = db.execute("SELECT id FROM events WHERE kind='would_notify' ORDER BY id DESC LIMIT 1").fetchone()
+        if (current["state"] != "simulated" or current["halted"] or not latest or
+                latest[0] != incident):
+            raise StateError("This simulation is closed or is not the current incident")
+        if now < current["observed_at"] and decision != "canceled":
+            raise StateError("clock moved backwards; approval was not recorded")
+        now = max(now, current["observed_at"])
+        db.execute("""CREATE TABLE IF NOT EXISTS alert_review (
+                      incident INTEGER PRIMARY KEY,
+                      decision TEXT NOT NULL CHECK(decision IN ('approved','canceled'))
+                      )""")
+        previous = db.execute("SELECT decision FROM alert_review WHERE incident=?", (incident,)).fetchone()
+        if previous and previous[0] == decision:
+            return decision
+        if previous and previous[0] == "canceled":
+            raise StateError("A canceled simulation cannot be approved")
+        db.execute("""INSERT INTO alert_review VALUES (?, ?)
+                      ON CONFLICT(incident) DO UPDATE SET decision=excluded.decision""",
+                   (incident, decision))
+        db.execute("INSERT INTO events(at, kind) VALUES (?, ?)", (now, "alert_" + decision))
+        db.execute("UPDATE switch SET observed_at=? WHERE id=1", (now,))
+    return decision
+
+
 def copy_database(path, destination, *, restored_at=None):
     """Stage and validate a private SQLite copy before publishing it."""
     source = Path(path).absolute()

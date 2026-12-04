@@ -10,7 +10,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from deadman import init
+from deadman import init, operate
 from owner_totp import code_for_counter, enroll, read_seed
 
 DRIVER_PORT = 9515
@@ -79,6 +79,12 @@ def exercise(url, key, width, height, seed=None):
         expect_text("Check in now")
         control("button[value=pause]", "/click", {})
         expect_text("The timer is off")
+        control('nav a[href="/switches/review"]', "/click", {})
+        expect_text("Awaiting review")
+        control("button[value=approve-alert]", "/click", {})
+        expect_text("Approved in simulation")
+        control("button[value=cancel-alert]", "/click", {})
+        expect_text("Canceled")
         control('nav a[href="/"]', "/click", {})
         expect_text("Switch: Primary")
         control("button[value=configure]", "/click", {})
@@ -110,8 +116,16 @@ def run_at_size(width, height, *, mfa=False):
         backup = root / "backup.sqlite3"
         registry = root / "switches.json"
         init(backup, 60, 5, int(time.time()))
-        registry.write_text(json.dumps([{"id":"backup", "label":"Backup monitor",
-                                         "database":backup.name}]), encoding="utf-8")
+        review = root / "review.sqlite3"
+        now = int(time.time()) - 5
+        init(review, 1, 1, now)
+        operate(review, "arm", now)
+        operate(review, "tick", now + 1)
+        operate(review, "tick", now + 2)
+        registry.write_text(json.dumps([
+            {"id": "backup", "label": "Backup monitor", "database": backup.name},
+            {"id": "review", "label": "Alert review", "database": review.name},
+        ]), encoding="utf-8")
         key = secrets.token_urlsafe(36)
         fd = os.open(keyfile, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="ascii") as f:

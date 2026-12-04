@@ -11,7 +11,7 @@ import tempfile
 import threading
 import unittest
 
-from deadman import StateError, backup, doctor, init, operate, restore, watch
+from deadman import StateError, backup, doctor, init, operate, outbox_rows, restore, review_alert, watch
 
 
 class MonitorTest(unittest.TestCase):
@@ -68,6 +68,52 @@ class MonitorTest(unittest.TestCase):
         with self.assertRaises(StateError):
             operate(self.path, "configure", 101, interval=1, grace=1)
         self.assertEqual(self.op("tick", 120)["grace_ends"], 126)
+
+    def test_review_is_durable_idempotent_and_cancellation_wins(self):
+        self.op("arm")
+        self.op("tick", 110)
+        self.op("tick", 115)
+        incident = self.op("events")[-1]["id"]
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(outbox_rows(db), [(incident, 115, None)])
+        jobs = ("approved", "canceled") * 6
+
+        def decide(decision):
+            try:
+                return review_alert(self.path, incident, decision, 116)
+            except StateError:
+                return "rejected"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            self.assertIn("canceled", list(pool.map(decide, jobs)))
+        events = [event["kind"] for event in self.op("events")]
+        self.assertEqual(events.count("alert_canceled"), 1)
+        self.assertLessEqual(events.count("alert_approved"), 1)
+        with self.assertRaises(StateError):
+            review_alert(self.path, incident, "approved", 117)
+        copied = self.path.with_name("copy.db")
+        restore(self.path, copied, 119)
+        with sqlite3.connect(copied) as db:
+            self.assertEqual(outbox_rows(db), [(incident, 115, "canceled")])
+        self.op("reset", 120)
+        self.op("arm", 121)
+        self.op("tick", 131)
+        self.op("tick", 136)
+        with self.assertRaises(StateError):
+            review_alert(self.path, incident, "canceled", 136)
+
+    def test_halt_closes_review_without_recording_approval(self):
+        self.op("arm")
+        self.op("tick", 110)
+        self.op("tick", 115)
+        incident = self.op("events")[-1]["id"]
+        self.op("halt", 115)
+        self.op("clear-halt", 116)
+        for decision in ("approved", "canceled"):
+            with self.assertRaises(StateError):
+                review_alert(self.path, incident, decision, 116)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(outbox_rows(db), [(incident, 115, None)])
 
     def test_downtime_cannot_skip_grace(self):
         self.op("arm")

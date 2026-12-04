@@ -20,7 +20,7 @@ import threading
 import time
 from urllib.parse import parse_qs
 
-from deadman import StateError, doctor, is_halted, operate, poll_watch, watcher_lock
+from deadman import StateError, doctor, is_halted, operate, outbox_rows, poll_watch, review_alert, watcher_lock
 from owner_totp import accept_once, enroll, read_seed
 
 
@@ -220,8 +220,7 @@ class Console(ThreadingHTTPServer):
             entries = db.execute("SELECT at, kind FROM events ORDER BY id DESC LIMIT 15").fetchall()
             # The completed-transition event is the dry-run outbox record.
             # Derive it in the same read snapshot; no second write or sender.
-            notices = db.execute("""SELECT id, at FROM events WHERE kind='would_notify'
-                                    ORDER BY id DESC LIMIT 15""").fetchall()
+            notices = outbox_rows(db)
             return (*row, is_halted(db), entries, notices)
 
 
@@ -280,6 +279,33 @@ class Handler(BaseHTTPRequestHandler):
         return (f'<form method="post" action="{switch.prefix}/action"><input type="hidden" name="csrf" value="{csrf}">'
                 f'<button name="action" value="{value}">{label}</button></form>')
 
+    def outbox(self, switch, csrf, state, blocked, notices):
+        if not notices:
+            return "<p>No simulated alerts yet.</p>"
+        rows = []
+        for index, (incident, at, decision) in enumerate(notices):
+            active = state == "simulated" and index == 0
+            status = {
+                None: "Awaiting review" if active else "Closed without approval",
+                "approved": "Approved in simulation" if active else "Closed · approval recorded",
+                "canceled": "Canceled",
+            }[decision]
+            actions = []
+            if active and decision is None and not blocked:
+                actions.append(("approve-alert", "Approve simulation"))
+            if active and decision != "canceled":
+                actions.append(("cancel-alert", "Cancel alert"))
+            controls = "".join(
+                f'<form method="post" action="{switch.prefix}/action">'
+                f'<input type="hidden" name="csrf" value="{csrf}">'
+                f'<input type="hidden" name="incident" value="{incident}">'
+                f'<button name="action" value="{action}">{label}</button></form>'
+                for action, label in actions)
+            rows.append(f"<li>Incident #{incident} · <time>{escape(utc(at))}</time> · "
+                        f"<strong>Simulated only</strong> (not sent) · {status}"
+                        f'<div class="controls">{controls}</div></li>')
+        return "<ul>" + "".join(rows) + "</ul>"
+
     def select_switch(self, primary_path, suffix):
         if self.path == primary_path:
             return self.server.switches[""]
@@ -322,11 +348,7 @@ class Handler(BaseHTTPRequestHandler):
             buttons += self.button(switch, csrf, "logout", "Sign out")
             journal = "".join(f"<li><time>{escape(utc(at))}</time> · {escape(kind.replace('_', ' '))}</li>"
                               for at, kind in entries)
-            outbox = ("<ul>" + "".join(
-                f"<li>Incident #{event_id} · <time>{escape(utc(at))}</time> · "
-                "<strong>Simulated only</strong> (not sent)</li>"
-                for event_id, at in notices
-            ) + "</ul>") if notices else "<p>No simulated alerts yet.</p>"
+            outbox = self.outbox(switch, csrf, state, blocked, notices)
             warning = f'<p class="warning">Watcher stopped: {escape(blocked)}. Inspect the clock or database, then restart.</p>' if blocked else ""
             nav = ""
             if len(self.server.switches) > 1:
@@ -417,9 +439,10 @@ class Handler(BaseHTTPRequestHandler):
             self.server.revoke(current_token)
             return self.respond(303, location="/", cookie=(
                 "dms_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"))
-        if action not in {"arm", "check-in", "pause", "reset", "halt", "clear-halt", "configure"}:
+        if action not in {"arm", "check-in", "pause", "reset", "halt", "clear-halt", "configure",
+                           "approve-alert", "cancel-alert"}:
             return self.respond(400, "<p>Unknown action.</p>")
-        if switch.watch_error and action not in {"pause", "halt"}:
+        if switch.watch_error and action not in {"pause", "halt", "cancel-alert"}:
             return self.respond(409, f'<p>Restart the watcher before trying this action.</p><a href="{switch.url}">Back</a>')
         try:
             timing = {}
@@ -429,7 +452,14 @@ class Handler(BaseHTTPRequestHandler):
                     if extra or not re.fullmatch(r"[0-9]{1,8}", value):
                         raise StateError("Enter whole seconds for both durations")
                     timing[name] = int(value)
-            operate(switch.path, action, int(time.time()), **timing)
+            now = int(time.time())
+            if action in {"approve-alert", "cancel-alert"}:
+                value, *extra = fields.get("incident", [""])
+                if extra or not re.fullmatch(r"[0-9]{1,19}", value):
+                    raise StateError("Invalid incident ID")
+                review_alert(switch.path, int(value), "approved" if action == "approve-alert" else "canceled", now)
+            else:
+                operate(switch.path, action, now, **timing)
         except StateError as exc:
             return self.respond(409, f'<p>{escape(str(exc))}</p><a href="{switch.url}">Back</a>')
         except (sqlite3.Error, OSError):

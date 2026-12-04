@@ -154,10 +154,27 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(request("GET", "/", cookie=cookie)[2].count("Simulated only</strong>"), 1)
         self.assertEqual([x for x in operate(db, "events", 0) if x["kind"] == "would_notify"], records)
         self.assertIn("Nothing was sent.", panel)
+        def review(action, incident_id, proof=csrf, auth=cookie):
+            return request("POST", "/action", {"action": action, "csrf": proof,
+                                               "incident": incident_id}, cookie=auth)[0]
+
+        incident_id = records[0]["id"]
+        self.assertIn("Awaiting review", panel)
+        self.assertEqual(review("approve-alert", incident_id, auth=""), 403)
+        self.assertEqual(review("approve-alert", incident_id, proof="wrong"), 403)
+        self.assertEqual(review("approve-alert", incident_id + 1), 409)
+        self.assertEqual(review("approve-alert", incident_id), 303)
+        self.assertIn("Approved in simulation", request("GET", "/", cookie=cookie)[2])
+        self.assertEqual(review("cancel-alert", incident_id), 303)
+        self.assertIn("Canceled", request("GET", "/", cookie=cookie)[2])
+        self.assertEqual(review("approve-alert", incident_id), 409)
         self.assertEqual(post("reset", csrf)[0], 303)
         reset_panel = request("GET", "/", cookie=cookie)[2]
         self.assertIn("Arm timer", reset_panel)
         self.assertEqual(reset_panel.count(incident), 1)
+        self.assertIn("Canceled", reset_panel)
+        self.assertNotIn("Approve simulation", reset_panel)
+        self.assertEqual(review("approve-alert", incident_id), 409)
         self.assertEqual(post("logout", csrf)[0], 303)
         self.assertIn("Sign in", request("GET", "/", cookie=cookie)[2])
         self.assertEqual(post("arm", csrf)[0], 403)
