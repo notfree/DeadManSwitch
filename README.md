@@ -255,3 +255,24 @@ The optional [phone check-in app](MOBILE.md) renews the primary timer with a
 one-time code or Google Authenticator, with a private intake adapter for SMS
 and email. It does not grant access to the dashboard or vault, and message
 providers are not configured by default.
+
+### Rehearse authorization before expiry (synthetic only)
+
+Run `python3 tools/expiry_rehearsal.py` on a development machine with Python
+and [OpenSSL CMS support](https://docs.openssl.org/master/man1/openssl-cms/).
+The command takes no payload, recipient or database arguments. It creates
+disposable switches, recipients and an AES-256-GCM CMS package with fixed
+dummy content. It checks that:
+
+- No post-expiry approval is needed to record exactly one local test receipt
+  when the authorized timer and grace period expire without check-in.
+- Only the intended temporary private key opens that test package, not a
+  second temporary key. A tampered package is rejected.
+- An actual one-time-code check-in through the phone HTTP endpoint consumes
+  the old approval. Even when the renewed cycle later expires it gets no
+  pre-approved receipt. Pause, halt and paused restore also revoke a pending
+  trial. Restart in grace still gives the normal fresh grace period.
+
+No real message is sent, no vault entry is read or modified, and normal
+switches do not get this implicit approval. An owner's still-undefined
+policy for real delivery is not chosen by this exercise.

@@ -31,7 +31,7 @@ STATES = {
     "paused": ("Paused", "The timer is off. Arm it to start a new interval."),
     "armed": ("Armed", "Check in to renew the deadline."),
     "grace": ("Grace period", "The deadline passed. Check in or pause before grace ends."),
-    "simulated": ("Simulation complete", "A simulated incident was recorded. Nothing was sent."),
+    "simulated": ("Simulation complete", "Grace ended. Nothing was sent. Vault entries remain encrypted."),
 }
 ACTIONS = {
     "paused": [("arm", "Arm timer")],

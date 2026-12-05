@@ -89,16 +89,40 @@ def check_in_deadline(row, now):
     return now + row["interval_seconds"]
 
 
+def clear_expiry_trial(db):
+    """Revoke the pending dummy run, without deleting past receipts or vault data."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expiry_trial'").fetchone():
+        db.execute("DELETE FROM expiry_trial")
+
+
+def record_expiry_trial(db, event_id, now):
+    """Record the armed cycle's opt-in fixture locally and atomically with expiry."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expiry_trial'").fetchone():
+        return
+    fixture = db.execute("""SELECT envelope FROM expiry_trial WHERE armed_event=(
+        SELECT MAX(id) FROM events WHERE kind IN ('armed', 'checked_in', 'countdown_started'))""").fetchone()
+    if fixture:
+        envelope = fixture["envelope"]
+        db.execute("""INSERT INTO expiry_trial_receipts VALUES (?, ?, ?)""",
+                   (event_id, envelope, hashlib.sha256(envelope).hexdigest()))
+        db.execute("INSERT INTO events(at, kind) VALUES (?, 'expiry_rehearsed_locally')", (now,))
+    clear_expiry_trial(db)
+
+
 def record_check_in(db, now, deadline):
     """Renew the timer and journal it in the caller's transaction."""
     db.execute("""UPDATE switch SET state='armed', observed_at=?, deadline=?, grace_ends=NULL
                   WHERE id=1""", (now, deadline))
     db.execute("INSERT INTO events(at, kind) VALUES (?, 'checked_in')", (now,))
+    clear_expiry_trial(db)
     return snapshot(db)
 
 
-def operate(path, command, now, *, interval=None, grace=None):
+def operate(path, command, now, *, interval=None, grace=None, dummy_envelope=None):
     """Apply one explicit state transition and return the committed snapshot."""
+    if dummy_envelope is not None and (command != "arm" or
+            type(dummy_envelope) is not bytes or not 1 <= len(dummy_envelope) <= 16384):
+        raise StateError("Expiry test accepts a bounded fixture only when arming")
     if not Path(path).is_file():
         raise StateError("database not found; run init first")
     with transaction(path) as db:
@@ -159,7 +183,19 @@ def operate(path, command, now, *, interval=None, grace=None):
         db.execute("UPDATE switch SET state=?, observed_at=?, deadline=?, grace_ends=? WHERE id=1",
                    (state, now, deadline, grace_ends))
         if event:
-            db.execute("INSERT INTO events(at, kind) VALUES (?, ?)", (now, event))
+            event_id = db.execute("INSERT INTO events(at, kind) VALUES (?, ?)", (now, event)).lastrowid
+            if event in ("armed", "countdown_started", "paused", "halted",
+                         "clock_jump_paused", "countdown_reset", "reset"):
+                clear_expiry_trial(db)
+            if dummy_envelope is not None:
+                db.execute("""CREATE TABLE IF NOT EXISTS expiry_trial (
+                    armed_event INTEGER PRIMARY KEY, envelope BLOB NOT NULL)""")
+                db.execute("""CREATE TABLE IF NOT EXISTS expiry_trial_receipts (
+                    incident INTEGER PRIMARY KEY, envelope BLOB NOT NULL, checksum TEXT NOT NULL)""")
+                db.execute("INSERT INTO expiry_trial VALUES (?, ?)", (event_id, dummy_envelope))
+                db.execute("INSERT INTO events(at, kind) VALUES (?, 'expiry_rehearsal_preapproved')", (now,))
+            elif event == "would_notify":
+                record_expiry_trial(db, event_id, now)
         return snapshot(db)
 
 
@@ -281,6 +317,7 @@ def copy_database(path, destination, *, restored_at=None):
                               SET state='paused', deadline=NULL,
                                   grace_ends=NULL, observed_at=? WHERE id=1""",
                            (restored_at,))
+                clear_expiry_trial(db)
                 db.execute("INSERT INTO events(at, kind) VALUES (?, 'restored_paused')",
                            (restored_at,))
                 result = snapshot(db)

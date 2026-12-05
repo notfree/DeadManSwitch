@@ -20,6 +20,9 @@ jobs:
           git checkout --detach FETCH_HEAD
       - name: Run Python tests
         run: python3 -m unittest -v
+      - name: Rehearse pre-approved expiry and phone cancellation with synthetic data
+        run: python3 tools/expiry_rehearsal.py
+
       - name: Build and exercise the Docker CLI without network access
         shell: bash
         run: |
