@@ -27,6 +27,16 @@ docker compose up -d
 
 The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the init and keygen commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
 
+### Rehearse reminder timing
+
+Set `DMS_REMINDER_LEAD` (seconds) in the Compose project, or use
+`console_app.py serve --reminder-lead N` with the usual key/database options.
+This opt-in adds **journal-only** reminders before the deadline, when the
+watcher observes expiry, and partway through the grace period. Each stage
+is recorded at most once per check-in cycle, even across restarts; a missed
+stage is not replayed outside its window. Pause and halt stop these reminders.
+These records cannot send SMS or email and do not change vault behavior.
+
 ### Diagnose console startup
 
 ```sh

@@ -30,7 +30,7 @@ work="$(mktemp -d "$state_home/${release:0:12}.XXXXXXXX")"
 # Docker's unprivileged runtime user can read the packaged Python/JS files.
 git archive "$release" | tar -x -p -f - -C "$work"
 for name in DMS_SWITCHES_FILE DMS_TOTP_FILE DMS_CHECKIN_KEY_FILE DMS_MOBILE DMS_MOBILE_HOST \
-  DMS_MOBILE_TOTP_FILE DMS_INBOUND_BRIDGE_KEY_FILE DMS_SMS_NUMBER DMS_EMAIL_RECIPIENT; do
+  DMS_MOBILE_TOTP_FILE DMS_INBOUND_BRIDGE_KEY_FILE DMS_SMS_NUMBER DMS_EMAIL_RECIPIENT DMS_REMINDER_LEAD; do
   prior="$(docker exec "$old" python -c 'import os,sys;print(os.getenv(sys.argv[1], ""))' "$name")"
   printf -v "$name" '%s' "$prior"
   export "$name"

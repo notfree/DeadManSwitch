@@ -38,6 +38,41 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual([e["kind"] for e in self.op("events")],
                          ["initialized", "armed", "grace_started", "would_notify"])
 
+    def test_simulated_reminders_are_local_and_deduplicated_across_restart(self):
+        def poll(cmd, now):
+            return operate(self.path, cmd, now, reminder_lead=3)
+
+        self.op("arm")
+        poll("tick", 106)
+        poll("tick", 107)
+        poll("watch-start", 108)
+        poll("tick", 110)
+        poll("tick", 113)
+        poll("watch-start", 114)  # A new grace window is safe; already logged stages stay unique.
+        poll("tick", 117)
+        poll("tick", 118)
+        self.op("check-in", 118)
+        poll("tick", 125)
+        self.op("halt", 126)
+        poll("tick", 1000)
+        reminders = [(e["at"], e["kind"]) for e in self.op("events")
+                     if "reminder" in e["kind"]]
+        self.assertEqual(reminders, [
+            (107, "simulated_reminder_before"), (110, "simulated_reminder_due"),
+            (113, "simulated_reminder_during_grace"), (125, "simulated_reminder_before"),
+        ])
+        self.assertNotIn("would_notify", [e["kind"] for e in self.op("events")])
+
+    def test_reminder_does_not_replay_elapsed_window(self):
+        self.op("arm")
+        operate(self.path, "watch-start", 200, reminder_lead=3)
+        operate(self.path, "tick", 205, reminder_lead=3)
+        self.assertEqual(self.op("status")["state"], "simulated")
+        events = [e["kind"] for e in self.op("events")]
+        self.assertIn("simulated_reminder_due", events)
+        self.assertNotIn("simulated_reminder_before", events)
+        self.assertNotIn("simulated_reminder_during_grace", events)
+
     def test_halt_during_grace_latches_until_explicitly_cleared(self):
         self.op("arm")
         self.op("tick", 110)

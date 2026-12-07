@@ -118,8 +118,32 @@ def record_check_in(db, now, deadline):
     return snapshot(db)
 
 
-def operate(path, command, now, *, interval=None, grace=None, dummy_envelope=None):
+def record_local_reminder(db, state, deadline, grace_ends, grace_seconds, lead, now, event):
+    """Record at most one reminder per stage and arming cycle; never send."""
+    if state == "armed" and deadline - lead <= now < deadline:
+        stage = "before"
+    elif event == "grace_started":
+        stage = "due"
+    elif state == "grace" and event != "grace_restarted" and grace_seconds > 1 and (
+            grace_ends - grace_seconds // 2 <= now < grace_ends):
+        stage = "during_grace"
+    else:
+        return
+    cycle = db.execute("""SELECT MAX(id) FROM events
+                           WHERE kind IN ('armed','checked_in','countdown_started')""").fetchone()[0]
+    if cycle is None:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS local_reminder (
+                    cycle INTEGER NOT NULL, stage TEXT NOT NULL,
+                    PRIMARY KEY (cycle, stage))""")
+    if db.execute("INSERT OR IGNORE INTO local_reminder VALUES (?, ?)", (cycle, stage)).rowcount:
+        db.execute("INSERT INTO events(at, kind) VALUES (?, ?)", (now, "simulated_reminder_" + stage))
+
+
+def operate(path, command, now, *, interval=None, grace=None, dummy_envelope=None, reminder_lead=None):
     """Apply one explicit state transition and return the committed snapshot."""
+    if reminder_lead is not None and (type(reminder_lead) is not int or not 1 <= reminder_lead <= 365 * 86400):
+        raise StateError("Reminder lead must be 1 to 31,536,000 seconds")
     if dummy_envelope is not None and (command != "arm" or
             type(dummy_envelope) is not bytes or not 1 <= len(dummy_envelope) <= 16384):
         raise StateError("Expiry test accepts a bounded fixture only when arming")
@@ -196,6 +220,9 @@ def operate(path, command, now, *, interval=None, grace=None, dummy_envelope=Non
                 db.execute("INSERT INTO events(at, kind) VALUES (?, 'expiry_rehearsal_preapproved')", (now,))
             elif event == "would_notify":
                 record_expiry_trial(db, event_id, now)
+        if reminder_lead is not None and command in ("tick", "watch-start") and not row["halted"]:
+            record_local_reminder(db, state, deadline, grace_ends, row["grace_seconds"],
+                                  reminder_lead, now, event)
         return snapshot(db)
 
 
@@ -383,7 +410,7 @@ def watch(path, poll, emit, *, wall_clock=time.time, monotonic_clock=time.monoto
 
 
 def poll_watch(path, poll, emit, wall_clock, monotonic_clock, sleep, *,
-               continuous=False, stop_requested=lambda: False, observed=lambda: None):
+               continuous=False, stop_requested=lambda: False, observed=lambda: None, reminder_lead=None):
     """Poll under the watcher lock and stop safely if the clock jumps."""
     previous_state = None
     previous_sample = None
@@ -399,7 +426,8 @@ def poll_watch(path, poll, emit, wall_clock, monotonic_clock, sleep, *,
                 if result["state"] != previous_state:
                     emit(result)
                 raise StateError("clock jumped forward; watch stopped, run status before rearming")
-        current = operate(path, "watch-start" if previous_sample is None else "tick", int(wall))
+        current = operate(path, "watch-start" if previous_sample is None else "tick", int(wall),
+                          reminder_lead=reminder_lead)
         observed()
         if current["state"] != previous_state:
             emit(current)

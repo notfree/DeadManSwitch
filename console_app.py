@@ -359,6 +359,7 @@ class Console(ThreadingHTTPServer):
         self.stopping = threading.Event()
         self.health_lock = threading.Lock()
         self.watch_poll = 1
+        self.reminder_lead = None
         self.clock_lock = threading.Lock()
         self.clock_probe_after = 0.0
         self.ntp_status = "unknown"
@@ -382,7 +383,7 @@ class Console(ThreadingHTTPServer):
         try:
             poll_watch(switch.path, poll, lambda _: None, time.time, time.monotonic,
                        self.stopping.wait, continuous=True, stop_requested=self.stopping.is_set,
-                       observed=observe)
+                       observed=observe, reminder_lead=self.reminder_lead)
         except (StateError, sqlite3.Error, OSError) as exc:
             switch.watch_error = str(exc)
             log_service_event("watcher_stopped", switch=switch.slug or "primary",
@@ -865,6 +866,9 @@ class Handler(BaseHTTPRequestHandler):
                                      f'<label for="phone-channel">Channel</label>'
                                      f'<select id="phone-channel" name="channel">{options}</select>'
                                      '<button name="action" value="issue-mobile-code">Generate code</button></form></details>')
+            reminders_note = (f'<p>Simulation reminders: {self.server.reminder_lead:,} seconds before the'
+                              ' deadline, at the deadline, and halfway through grace when observed.'
+                              ' These appear only in this journal.</p>' if self.server.reminder_lead else "")
             journal = "".join(f"<li><time>{escape(utc(at))}</time><span>{escape(kind.replace('_', ' '))}</span></li>"
                               for at, kind in entries)
             outbox = self.outbox(switch, csrf, state, blocked, notices, receipts)
@@ -887,7 +891,7 @@ class Handler(BaseHTTPRequestHandler):
                          '<section class="panel" id="outbox-panel" tabindex="0" aria-label="Simulated alert outbox"><div class="eyebrow">Delivery rehearsal</div><h2>Simulated alert outbox</h2>'
                          '<p>Up to 15 completed simulations. These records are never delivered.</p>'
                          f'{outbox}</section>'
-                         f'<section class="panel" id="event-log" tabindex="0" aria-label="Recent events"><div class="eyebrow">Audit trail</div><h2>Recent events</h2><ul class="event-log">{journal}</ul></section>'
+                         f'<section class="panel" id="event-log" tabindex="0" aria-label="Recent events"><div class="eyebrow">Audit trail</div><h2>Recent events</h2>{reminders_note}<ul class="event-log">{journal}</ul></section>'
                          f'</div><div class="column">{self.vault_panel(switch, csrf)}</div></div></div>')
         except (StateError, sqlite3.Error, OSError, ValueError, KeyError, OverflowError):
             self.respond(503, '<p>Database is unavailable or invalid. Run the local doctor command.</p>')
@@ -1020,8 +1024,11 @@ class Handler(BaseHTTPRequestHandler):
 
 @contextmanager
 def running_console(db, key, address, poll, *, checkin_key=None, switches=(), totp_seed=None,
-                    mobile_enabled=False, mobile_host=None, mobile_seed=None, bridge_key=None, sms_number=None, email_recipient=None):
+                    mobile_enabled=False, mobile_host=None, mobile_seed=None, bridge_key=None, sms_number=None,
+                    email_recipient=None, reminder_lead=None):
     """Validate independent databases and secrets before starting watchers."""
+    if reminder_lead is not None and (type(reminder_lead) is not int or not 1 <= reminder_lead <= 365 * 86400):
+        raise StateError("Reminder lead must be 1 to 31,536,000 seconds")
     switches = [LocalSwitch("", "Primary", Path(db), checkin_key), *switches]
     seen_ids, seen_paths, seen_files = set(), set(), set()
     keys = {key}
@@ -1062,6 +1069,7 @@ def running_console(db, key, address, poll, *, checkin_key=None, switches=(), to
             mobile_host=mobile_host if mobile_enabled else None, mobile_seed=mobile_seed,
             bridge_key=bridge_key, sms_number=sms_number, email_recipient=email_recipient))
         http.watch_poll = poll
+        http.reminder_lead = reminder_lead
         workers = []
         try:
             for switch in switches:
@@ -1100,6 +1108,8 @@ def main(argv=None):
     serve.add_argument("--sms-number", default=os.environ.get("DMS_SMS_NUMBER"))
     serve.add_argument("--email-recipient", default=os.environ.get("DMS_EMAIL_RECIPIENT"),
                        help="dedicated trusted SMTP envelope recipient for phone check-ins")
+    serve.add_argument("--reminder-lead", type=int, default=os.environ.get("DMS_REMINDER_LEAD") or None,
+                       help="opt in to journal-only reminders; give seconds before the check-in deadline")
     serve.add_argument("--port", default=8765, type=int)
     serve.add_argument("--poll", default=1, type=int, choices=range(1, 61), metavar="{1..60}")
     serve.add_argument("--container-listen", action="store_true",
@@ -1121,7 +1131,8 @@ def main(argv=None):
                              mobile_enabled=a.mobile, mobile_host=a.mobile_host,
                              mobile_seed=read_seed(a.mobile_totp_file) if a.mobile_totp_file else None,
                              bridge_key=read_key(a.inbound_bridge_key_file) if a.inbound_bridge_key_file else None,
-                             sms_number=a.sms_number, email_recipient=a.email_recipient) as http:
+                             sms_number=a.sms_number, email_recipient=a.email_recipient,
+                             reminder_lead=a.reminder_lead) as http:
             log_service_event("console_listening", port=http.server_port)
             print(f"Local console: http://127.0.0.1:{http.server_port}", flush=True)
             http.serve_forever()
