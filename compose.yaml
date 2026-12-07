@@ -2,12 +2,13 @@ services:
   console:
     build: .
     entrypoint: ["python", "/app/console_app.py", "--db", "/data/deadman.sqlite3"]
-    command: ["serve", "--key-file", "/data/admin.key", "--container-listen"]
+    command: ["serve", "--key-file", "/data/admin.key", "--container-listen", "--port", "${DMS_CONSOLE_PORT:-8765}"]
     ports:
-      - "127.0.0.1:8765:8765"
+      - "127.0.0.1:${DMS_CONSOLE_PORT:-8765}:${DMS_CONSOLE_PORT:-8765}"
     volumes:
       - deadman_data:/data
     environment:
+      DMS_CONSOLE_PORT: "${DMS_CONSOLE_PORT:-8765}"
       DMS_TOTP_FILE: "${DMS_TOTP_FILE:-}"
       DMS_SWITCHES_FILE: "${DMS_SWITCHES_FILE:-}"
       DMS_CHECKIN_KEY_FILE: "${DMS_CHECKIN_KEY_FILE:-}"
@@ -19,7 +20,7 @@ services:
       DMS_EMAIL_RECIPIENT: "${DMS_EMAIL_RECIPIENT:-}"
       DMS_REMINDER_LEAD: "${DMS_REMINDER_LEAD:-}"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health/ready', timeout=2).close()"]
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['DMS_CONSOLE_PORT'] + '/health/ready', timeout=2).close()"]
       interval: 10s
       timeout: 3s
       retries: 3

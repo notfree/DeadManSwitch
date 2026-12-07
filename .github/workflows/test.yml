@@ -62,6 +62,24 @@ jobs:
           curl -fsS -c "$jar" -H "Origin: $base" --data-urlencode "key=$key" "$base/login"
           curl -fsS -b "$jar" "$base/" | grep -o 'Arm timer'
 
+      - name: Start an isolated code-addressed console on a separate loopback port
+        shell: bash
+        run: |
+          scratch="$(mktemp -d)"
+          cfg="$scratch/tenant.env"
+          python3 tools/assign_checkin_address.py --registry "$scratch/addresses.sqlite" \
+            --code TEST52 --domain example.test --port 9052 > "$cfg"
+          dc() { docker compose --env-file "$cfg" "$@"; }
+          trap 'dc logs --no-color; dc down -t 1 -v; rm -rf "$scratch"' EXIT
+          dc build
+          dc run --rm --no-deps --entrypoint python console /app/deadman.py --db /data/deadman.sqlite3 init --interval 60 --grace 30
+          dc run --rm --no-deps console keygen --out /data/admin.key >/dev/null
+          dc run --rm --no-deps console keygen --out /data/inbound-bridge.key >/dev/null
+          dc up -d --wait --wait-timeout 60
+          [ "$(dc port console 9052)" = '127.0.0.1:9052' ]
+          curl -fsS http://127.0.0.1:9052/health/ready | grep -F '"status":"ready"'
+          curl -fsS http://127.0.0.1:9052/mobile/ | grep -F 'mailto:dms-test52@example.test'
+
       - name: Upgrade a disposable console to private access and retain its data
         shell: bash
         run: bash tools/private_upgrade_smoke.sh

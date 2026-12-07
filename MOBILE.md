@@ -100,3 +100,51 @@ journey from sender to the server journal.
   a service/configuration failure. Keep logs free of keys and message bodies.
   A retry after an uncertain acknowledgement may be rejected because the
   first check-in succeeded; check the event log before issuing a fresh code.
+
+## Allocate a separate address per routing code
+
+Use a non-secret routing ID, not a name, password, one-time check-in code
+or authenticator secret. For example, the code `A7K29` and a configured
+domain produce `dms-a7k29@example.test`. The address is a routing label,
+not proof of identity. Each isolated Compose project gets its own database
+volume, admin key, inbound key, loopback port and exact envelope recipient.
+Multiple switches in the same project are not separate mailboxes; the phone
+always renews that project's primary timer.
+
+From the private server, choose a free local port and generate settings in a
+private operator directory (replace the example domain and code):
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/dms"
+python3 tools/assign_checkin_address.py --registry "$HOME/.config/dms/addresses.sqlite" \
+  --domain example.test --code A7K29 --port 9052 > "$HOME/.config/dms/a7k29.env"
+```
+
+For a **new** isolated project, run the following once, from this checkout,
+in a shell without exported `COMPOSE_PROJECT_NAME` or `DMS_*` overrides.
+Do not point a new project at an existing data volume or rotate existing keys.
+
+```sh
+cfg="$HOME/.config/dms/a7k29.env"
+docker compose --env-file "$cfg" build
+docker compose --env-file "$cfg" run --rm --no-deps --entrypoint python console \
+  /app/deadman.py --db /data/deadman.sqlite3 init --interval 86400 --grace 3600
+docker compose --env-file "$cfg" run --rm --no-deps console keygen --out /data/admin.key
+docker compose --env-file "$cfg" run --rm --no-deps console keygen --out /data/inbound-bridge.key
+docker compose --env-file "$cfg" up -d --wait --wait-timeout 60
+```
+
+Use a private terminal for keys. Check the exact local port with
+`curl --fail http://127.0.0.1:9052/health/ready`. Use a separate SSH tunnel
+or a restricted phone proxy. The default private upgrade helper is for
+port 8765, not these isolated projects. Keep tenant settings, keys and
+backups separate. Review the Compose project and volume before any upgrade.
+
+The script reserves a code/address/port in the private registry; it does not
+create a mailbox, alias, listener, DNS record or mail-server rule. The mail
+operator must route **each exact SMTP envelope recipient** to its own
+adapter command, including that project's loopback port, expected address,
+and inbound key. Do not use a single catch-all command, rely on the message
+header, or share bridge credentials across projects. Verify an approved
+dummy check-in reaches that project's journal before enabling real use.
