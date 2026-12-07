@@ -383,7 +383,7 @@ def watch(path, poll, emit, *, wall_clock=time.time, monotonic_clock=time.monoto
 
 
 def poll_watch(path, poll, emit, wall_clock, monotonic_clock, sleep, *,
-               continuous=False, stop_requested=lambda: False):
+               continuous=False, stop_requested=lambda: False, observed=lambda: None):
     """Poll under the watcher lock and stop safely if the clock jumps."""
     previous_state = None
     previous_sample = None
@@ -400,6 +400,7 @@ def poll_watch(path, poll, emit, wall_clock, monotonic_clock, sleep, *,
                     emit(result)
                 raise StateError("clock jumped forward; watch stopped, run status before rearming")
         current = operate(path, "watch-start" if previous_sample is None else "tick", int(wall))
+        observed()
         if current["state"] != previous_state:
             emit(current)
             previous_state = current["state"]

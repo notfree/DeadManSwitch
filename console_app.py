@@ -285,6 +285,7 @@ class LocalSwitch:
     path: Path
     checkin_key: bytes | None = field(default=None, repr=False)
     watch_error: str | None = None
+    last_poll: float | None = field(default=None, init=False, repr=False)
 
     @property
     def prefix(self):
@@ -329,6 +330,12 @@ def switch_csrf(secret, switch):
     return hmac.new(secret.encode("ascii"), switch.slug.encode("ascii"), "sha256").hexdigest()
 
 
+def log_service_event(kind, **fields):
+    """Emit allowlisted operational metadata, not request or database contents."""
+    print(json.dumps({"event_id": secrets.token_hex(8), "at_utc": datetime.now(timezone.utc).isoformat(),
+                      "event": kind, **fields}, separators=(",", ":")), file=sys.stderr, flush=True)
+
+
 class Console(ThreadingHTTPServer):
     """Own a bounded set of local watchers and in-memory owner sessions."""
 
@@ -349,6 +356,8 @@ class Console(ThreadingHTTPServer):
         self.failures = deque()
         self.auth_lock = threading.Lock()
         self.stopping = threading.Event()
+        self.health_lock = threading.Lock()
+        self.watch_poll = 1
         self.clock_lock = threading.Lock()
         self.clock_probe_after = 0.0
         self.ntp_status = "unknown"
@@ -360,12 +369,39 @@ class Console(ThreadingHTTPServer):
 
     def watch_loop(self, switch, poll):
         """Keep polling after a simulated incident and isolate watcher errors."""
+        def observe():
+            switch.last_poll = time.monotonic()
+
         try:
             poll_watch(switch.path, poll, lambda _: None, time.time, time.monotonic,
-                       self.stopping.wait, continuous=True, stop_requested=self.stopping.is_set)
+                       self.stopping.wait, continuous=True, stop_requested=self.stopping.is_set,
+                       observed=observe)
         except (StateError, sqlite3.Error, OSError) as exc:
             switch.watch_error = str(exc)
-            print(f"Watcher {switch.slug or 'primary'} stopped: {exc}", file=sys.stderr, flush=True)
+            log_service_event("watcher_stopped", switch=switch.slug or "primary",
+                              error_type=type(exc).__name__)
+
+    def is_ready(self):
+        """Require a fresh successful poll and readable timer storage for every switch."""
+        if self.stopping.is_set() or not self.health_lock.acquire(blocking=False):
+            return False
+        try:
+            now = time.monotonic()
+            for switch in self.switches.values():
+                seen = switch.last_poll
+                if (switch.watch_error or seen is None or
+                        now - seen > 2 * self.watch_poll + 5):
+                    return False
+                with closing(sqlite3.connect(switch.path.as_uri() + "?mode=ro",
+                                             uri=True, timeout=0.1)) as db:
+                    db.execute("PRAGMA trusted_schema=OFF")
+                    if db.execute("SELECT 1 FROM switch WHERE id=1").fetchone() is None:
+                        return False
+            return not self.stopping.is_set()
+        except (sqlite3.Error, OSError):
+            return False
+        finally:
+            self.health_lock.release()
 
     def new_session(self, password, otp=""):
         with self.auth_lock:
@@ -748,6 +784,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.mobile_get()
         if not self.host():
             return self.respond(400, "<p>Use the configured local URL.</p>")
+        if self.path == "/health/live":
+            return self.send_json(200, {"status": "live"})
+        if self.path == "/health/ready":
+            ready = self.server.is_ready()
+            return self.send_json(200 if ready else 503, {"status": "ready" if ready else "not_ready"})
         if self.path in ("/countdown.js", "/vault.js"):
             script = COUNTDOWN_SCRIPT if self.path == "/countdown.js" else VAULT_SCRIPT
             try:
@@ -1009,6 +1050,7 @@ def running_console(db, key, address, poll, *, checkin_key=None, switches=(), to
             address, switches, key, totp_seed, mobile_enabled=mobile_enabled,
             mobile_host=mobile_host if mobile_enabled else None, mobile_seed=mobile_seed,
             bridge_key=bridge_key, sms_number=sms_number))
+        http.watch_poll = poll
         workers = []
         try:
             for switch in switches:
@@ -1067,6 +1109,7 @@ def main(argv=None):
                              mobile_seed=read_seed(a.mobile_totp_file) if a.mobile_totp_file else None,
                              bridge_key=read_key(a.inbound_bridge_key_file) if a.inbound_bridge_key_file else None,
                              sms_number=a.sms_number) as http:
+            log_service_event("console_listening", port=http.server_port)
             print(f"Local console: http://127.0.0.1:{http.server_port}", flush=True)
             http.serve_forever()
         return 0

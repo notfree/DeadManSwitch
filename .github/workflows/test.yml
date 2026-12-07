@@ -50,9 +50,14 @@ jobs:
           docker compose build
           docker compose run --rm --entrypoint python console /app/deadman.py --db /data/deadman.sqlite3 init --interval 60 --grace 30
           key="$(docker compose run --rm console keygen --out /data/admin.key)"
-          docker compose up -d
+          docker compose up -d --wait --wait-timeout 60
           base=http://127.0.0.1:8765
           curl -fsS --retry 8 --retry-delay 1 --retry-all-errors --max-time 3 "$base/" | grep -o 'Sign in'
+          curl -fsS "$base/health/live" | grep -F '"status":"live"'
+          curl -fsS "$base/health/ready" | grep -F '"status":"ready"'
+          docker compose restart console
+          docker compose up -d --wait --wait-timeout 60
+          curl -fsS "$base/health/ready" | grep -F '"status":"ready"'
           jar="$(mktemp)"
           curl -fsS -c "$jar" -H "Origin: $base" --data-urlencode "key=$key" "$base/login"
           curl -fsS -b "$jar" "$base/" | grep -o 'Arm timer'

@@ -27,6 +27,31 @@ docker compose up -d
 
 The host port is published only on 127.0.0.1; the database and key persist in a local Docker volume. Run the init and keygen commands once. Do not publish this HTTP console on other interfaces or use it with real recipients. There is no real delivery channel, multi-user support, or production TLS configuration. The existing CLI tools remain available.
 
+### Diagnose console startup
+
+```sh
+docker compose up -d --wait --wait-timeout 60
+docker compose ps
+curl -fsS http://127.0.0.1:8765/health/live
+curl -fsS http://127.0.0.1:8765/health/ready
+docker compose logs --tail=50 console
+```
+
+`/health/live` only confirms the local HTTP server answers. `/health/ready`
+also requires readable timer databases and a recent successful poll from
+every configured watcher. HTTP 503 means the console is not ready. Both
+return only the health status and are unavailable on the dedicated phone
+host. Docker uses readiness to distinguish startup from a working service.
+These checks do not confirm notification delivery, NTP synchronization,
+or access from a different machine, and do not alter or re-arm switches.
+
+If the host connection is refused, check `docker compose ps` and
+`docker compose port console 8765` before changing the configuration.
+An earlier LAN override at port 9052 is not the standard private setup.
+Do not bypass the localhost-only bind to make a probe pass. Check the
+server from its SSH session first, then verify the private SSH tunnel
+separately. Do not send admin keys or vault data with diagnostics.
+
 ### Upgrade an existing Docker install to private access
 
 Pause all switches first, and keep the admin console idle during the update. In

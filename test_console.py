@@ -35,6 +35,69 @@ class ConsoleTest(unittest.TestCase):
             with running_console(db, key, ("127.0.0.1", 0), 1) as server:
                 self.assertIsNone(server.checkin_key)
 
+    def test_health_waits_for_watch_and_fails_without_storage(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "sample.sqlite3"
+            init(db, interval=60, grace=30, now=int(time.time()))
+            key = secrets.token_urlsafe(36).encode("ascii")
+
+            def probe(port, path, host=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                try:
+                    conn.request("GET", path, headers={} if host is None else {"Host": host})
+                    response = conn.getresponse()
+                    return response.status, response.read()
+                finally:
+                    conn.close()
+
+            # Run the original watcher only after the first probes. Repeat with
+            # the same initialized database to check readiness resets on restart.
+            from unittest.mock import patch
+            from console_app import poll_watch
+            for _ in range(2):
+                gate = threading.Event()
+
+                def delayed_poll(*args, **kwargs):
+                    if not gate.wait(5):
+                        raise StateError("test gate timed out")
+                    return poll_watch(*args, **kwargs)
+
+                with patch("console_app.poll_watch", delayed_poll):
+                    with running_console(db, key, ("127.0.0.1", 0), 60,
+                                         mobile_enabled=True, mobile_host="phone.example.com") as server:
+                        worker = threading.Thread(target=server.serve_forever, daemon=True)
+                        worker.start()
+                        port = server.server_port
+                        try:
+                            self.assertEqual(probe(port, "/health/live"), (200, b'{"status":"live"}'))
+                            self.assertEqual(probe(port, "/health/ready"), (503, b'{"status":"not_ready"}'))
+                            self.assertEqual(probe(port, "/health/live", "phone.example.com")[0], 404)
+                            self.assertEqual(probe(port, "/health/ready", "example.invalid")[0], 400)
+                            gate.set()
+                            deadline = time.monotonic() + 3
+                            while probe(port, "/health/ready")[0] != 200:
+                                self.assertLess(time.monotonic(), deadline)
+                                time.sleep(0.02)
+                            self.assertEqual(probe(port, "/health/ready"), (200, b'{"status":"ready"}'))
+                            switch = server.switches[""]
+                            fresh_poll = switch.last_poll
+                            switch.last_poll = time.monotonic() - 200
+                            self.assertEqual(probe(port, "/health/ready")[0], 503)
+                            switch.last_poll = fresh_poll
+                            hidden = db.with_suffix(".hidden")
+                            db.rename(hidden)
+                            try:
+                                self.assertEqual(probe(port, "/health/ready"), (503, b'{"status":"not_ready"}'))
+                                self.assertEqual(probe(port, "/health/live")[0], 200)
+                                self.assertFalse(db.exists())
+                            finally:
+                                hidden.rename(db)
+                            self.assertEqual(probe(port, "/health/ready")[0], 200)
+                        finally:
+                            gate.set()
+                            server.shutdown()
+                            worker.join(5)
+
     def test_full_local_http_workflow_and_default_denials(self):
         with tempfile.TemporaryDirectory() as d:
             db = Path(d) / "sample.sqlite3"
