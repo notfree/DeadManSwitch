@@ -342,7 +342,7 @@ class Console(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, switches, key, totp_seed=None, *, mobile_enabled=False,
-                 mobile_host=None, mobile_seed=None, bridge_key=None, sms_number=None):
+                 mobile_host=None, mobile_seed=None, bridge_key=None, sms_number=None, email_recipient=None):
         super().__init__(address, Handler)
         self.switches = {switch.slug: switch for switch in switches}
         self.key = key
@@ -352,6 +352,7 @@ class Console(ThreadingHTTPServer):
         self.mobile_seed = mobile_seed
         self.bridge_key = bridge_key
         self.sms_number = sms_number
+        self.email_recipient = email_recipient
         self.sessions = {}
         self.failures = deque()
         self.auth_lock = threading.Lock()
@@ -366,6 +367,12 @@ class Console(ThreadingHTTPServer):
     @property
     def checkin_key(self):
         return self.switches[""].checkin_key
+
+    def phone_code_channels(self):
+        """Offer only the email route explicitly configured for this console."""
+        if not self.bridge_key:
+            return ("manual",)
+        return ("manual", "sms", "email") if self.email_recipient else ("manual", "sms")
 
     def watch_loop(self, switch, poll):
         """Keep polling after a simulated incident and isolate watcher errors."""
@@ -718,7 +725,8 @@ class Handler(BaseHTTPRequestHandler):
     def mobile_screen(self, status=200, message="", deadline=None):
         return self.respond(status, mobile.mobile_page(
             self.server.mobile_seed is not None, self.server.bridge_key is not None,
-            self.server.sms_number, message, utc(deadline) if deadline is not None else None))
+            self.server.sms_number, message, utc(deadline) if deadline is not None else None,
+            email_recipient=self.server.email_recipient))
 
     def mobile_get(self):
         if not self.server.mobile_enabled or self.path == "/v1/inbound-check-in":
@@ -757,7 +765,9 @@ class Handler(BaseHTTPRequestHandler):
         switch = self.server.switches[""]
         try:
             if inbound:
-                method, code = mobile.read_payload(self, "application/json", mobile.inbound_fields)
+                method, code, recipient = mobile.read_payload(self, "application/json", mobile.inbound_fields)
+                if method == "email" and recipient != self.server.email_recipient:
+                    return self.send_json(403, {"checked_in": False})
             else:
                 method, code = mobile.read_payload(self, "application/x-www-form-urlencoded", mobile.form_fields)
                 if method not in ("manual", "totp"):
@@ -847,7 +857,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.server.mobile_enabled and not switch.slug:
                 mobile_setup = '<p><a href="/mobile/">Phone check-in</a></p>'
                 if state in ("armed", "grace") and not blocked:
-                    channels = ("manual", "sms", "email") if self.server.bridge_key else ("manual",)
+                    channels = self.server.phone_code_channels()
                     options = "".join(f'<option value="{key}">{key.upper()}</option>' for key in channels)
                     mobile_setup += (f'<details><summary>Generate a one-time phone code</summary>'
                                      f'<form class="signin" method="post" action="/action">'
@@ -973,7 +983,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if action == "issue-mobile-code":
                 channel, *extra = fields.get("channel", [""])
-                allowed = ("manual", "sms", "email") if self.server.bridge_key else ("manual",)
+                allowed = self.server.phone_code_channels()
                 if extra or not self.server.mobile_enabled or switch.slug or channel not in allowed:
                     return self.respond(400, "<p>Channel not available.</p>")
                 code = mobile.issue(switch.path, channel, 3600)
@@ -1010,7 +1020,7 @@ class Handler(BaseHTTPRequestHandler):
 
 @contextmanager
 def running_console(db, key, address, poll, *, checkin_key=None, switches=(), totp_seed=None,
-                    mobile_enabled=False, mobile_host=None, mobile_seed=None, bridge_key=None, sms_number=None):
+                    mobile_enabled=False, mobile_host=None, mobile_seed=None, bridge_key=None, sms_number=None, email_recipient=None):
     """Validate independent databases and secrets before starting watchers."""
     switches = [LocalSwitch("", "Primary", Path(db), checkin_key), *switches]
     seen_ids, seen_paths, seen_files = set(), set(), set()
@@ -1036,6 +1046,7 @@ def running_console(db, key, address, poll, *, checkin_key=None, switches=(), to
         raise StateError("Phone app host must be a separate lowercase HTTPS hostname")
     if sms_number and not re.fullmatch(r"\+[1-9][0-9]{5,14}", sms_number):
         raise StateError("SMS destination must be a phone number in international E.164 format")
+    email_recipient = mobile.normalize_recipient(email_recipient) if email_recipient else None
     if mobile_seed is not None and mobile_seed == totp_seed:
         raise StateError("Phone authenticator seed must differ from the owner login seed")
     if bridge_key is not None and bridge_key in keys:
@@ -1049,7 +1060,7 @@ def running_console(db, key, address, poll, *, checkin_key=None, switches=(), to
         http = stack.enter_context(Console(
             address, switches, key, totp_seed, mobile_enabled=mobile_enabled,
             mobile_host=mobile_host if mobile_enabled else None, mobile_seed=mobile_seed,
-            bridge_key=bridge_key, sms_number=sms_number))
+            bridge_key=bridge_key, sms_number=sms_number, email_recipient=email_recipient))
         http.watch_poll = poll
         workers = []
         try:
@@ -1087,6 +1098,8 @@ def main(argv=None):
     serve.add_argument("--mobile-totp-file", default=os.environ.get("DMS_MOBILE_TOTP_FILE"))
     serve.add_argument("--inbound-bridge-key-file", default=os.environ.get("DMS_INBOUND_BRIDGE_KEY_FILE"))
     serve.add_argument("--sms-number", default=os.environ.get("DMS_SMS_NUMBER"))
+    serve.add_argument("--email-recipient", default=os.environ.get("DMS_EMAIL_RECIPIENT"),
+                       help="dedicated trusted SMTP envelope recipient for phone check-ins")
     serve.add_argument("--port", default=8765, type=int)
     serve.add_argument("--poll", default=1, type=int, choices=range(1, 61), metavar="{1..60}")
     serve.add_argument("--container-listen", action="store_true",
@@ -1108,7 +1121,7 @@ def main(argv=None):
                              mobile_enabled=a.mobile, mobile_host=a.mobile_host,
                              mobile_seed=read_seed(a.mobile_totp_file) if a.mobile_totp_file else None,
                              bridge_key=read_key(a.inbound_bridge_key_file) if a.inbound_bridge_key_file else None,
-                             sms_number=a.sms_number) as http:
+                             sms_number=a.sms_number, email_recipient=a.email_recipient) as http:
             log_service_event("console_listening", port=http.server_port)
             print(f"Local console: http://127.0.0.1:{http.server_port}", flush=True)
             http.serve_forever()

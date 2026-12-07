@@ -76,14 +76,21 @@ journey from sender to the server journal.
   on the DMS host (SMS text on stdin); or call `deliver_local("sms", text, key)`.
   Do not accept an unauthenticated public webhook, rely on claimed sender ID,
   or collect unrelated messages.
-- **Email:** route the real SMTP envelope recipient `DMS@saasi.club` to the local
-  adapter from a trusted mail system. Use
-  `python3 inbound_bridge.py email --key-file PATH` with an RFC 5322 message on
-  stdin. The adapter requires the subject `DMS CHECK-IN` and an exact plain-text
-  line with the issued code; do not append a signature. A mailbox-only host
-  still needs an authorized mail delivery/IMAP adapter. Do not infer the
-  envelope recipient from the untrusted `To` header. Do not auto-reply with
-  codes or errors.
+- **Email:** set `DMS_EMAIL_RECIPIENT` in the active Compose project and on the
+  trusted local adapter to the dedicated address. Without this setting the
+  phone app will not offer email codes or link to an address. Do not commit
+  the deployment's address or credentials to the public repository.
+  Configure the mail server to invoke the adapter only for that real SMTP
+  envelope recipient. Pass the actual recipient from mail-server metadata:
+  `python3 inbound_bridge.py email --envelope-recipient RECIPIENT --key-file PATH`.
+  The RFC 5322 message goes on stdin. The adapter and console independently
+  reject a mismatched or missing recipient. Match the mailbox name exactly;
+  the domain is case-insensitive. Never derive the recipient from `To`,
+  `Delivered-To` or other sender-controlled headers.
+  Use the subject `DMS CHECK-IN` and the issued plain-text line only, without
+  a signature. DNS MX records show where mail goes, not whether this address
+  exists or is routed to the adapter. Do not mail any real code until the
+  route is authorized and tested with a disposable switch. Do not auto-reply.
 - Generate **SMS** or **EMAIL** codes in the owner console; send exactly the
   generated `DMS CHECK-IN <code>` line by the matching channel. These are
   single-use, high-entropy recovery codes, not passwords or vault keys. Prefer

@@ -32,7 +32,20 @@ a{color:#9be7ff}a:focus-visible,button:focus-visible,input:focus-visible{outline
 """
 
 
-def mobile_page(totp, bridge, sms_number, notice="", deadline=None):
+def normalize_recipient(value):
+    """Accept one simple SMTP address; preserve the case of the mailbox name."""
+    if not isinstance(value, str) or not 3 <= len(value) <= 254 or value.count("@") != 1:
+        raise ValueError("Expected one configured SMTP recipient")
+    local, domain = value.rsplit("@", 1)
+    labels = domain.split(".")
+    if (len(local) > 64 or not re.fullmatch(r"[A-Za-z0-9_+-]+(?:[.][A-Za-z0-9_+-]+)*", local)
+            or len(labels) < 2 or any(not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                                     for label in labels)):
+        raise ValueError("Expected one configured SMTP recipient")
+    return local + "@" + domain.lower()
+
+
+def mobile_page(totp, bridge, sms_number, notice="", deadline=None, *, email_recipient=None):
     """Render one mobile page with no saved secrets or client-side dependency."""
     def form(method, title, label, attrs, opened=False):
         return (f'<details{" open" if opened else ""}><summary>{title}</summary>'
@@ -51,10 +64,15 @@ def mobile_page(totp, bridge, sms_number, notice="", deadline=None):
         sms = ('<p><a href="sms:' + escape(sms_number, quote=True) + '">פתח הודעת SMS</a></p>'
                if sms_number else '<p>מספר היעד ל־SMS טרם הוגדר.</p>')
         fields += (f'<details><summary>SMS · sms.saasi.club</summary>{sms}'
-                   '<p>שלח את השורה שקיבלת בעת הפקת קוד SMS, ללא טקסט נוסף.</p></details>'
-                   '<details><summary>מייל · DMS@saasi.club</summary>'
-                   '<p><a href="mailto:DMS@saasi.club?subject=DMS%20CHECK-IN">פתח מייל תיקוף</a></p>'
-                   '<p>הדבק את השורה שקיבלת עבור המייל כגוף ההודעה, ללא חתימה.</p></details>')
+                   '<p>שלח את השורה שקיבלת בעת הפקת קוד SMS, ללא טקסט נוסף.</p></details>')
+        if email_recipient:
+            label = escape(email_recipient, quote=True)
+            address = label.replace("+", "%2B")
+            fields += (f'<details><summary>מייל · <bdi>{label}</bdi></summary>'
+                       f'<p><a href="mailto:{address}?subject=DMS%20CHECK-IN">פתח מייל תיקוף</a></p>'
+                       '<p>הדבק את השורה שקיבלת עבור המייל כגוף ההודעה, ללא חתימה.</p></details>')
+        else:
+            fields += '<details><summary>מייל</summary><p>כתובת התיקוף טרם הוגדרה.</p></details>'
     else:
         fields += ('<details><summary>SMS ומייל</summary>'
                    '<p>ערוצים אלה עדיין לא חוברו למתקן הזה.</p></details>')
@@ -109,13 +127,17 @@ def inbound_fields(body):
         return values
 
     body = json.loads(body, object_pairs_hook=unique)
-    if (type(body) is not dict or set(body) != {"channel", "text"} or
-            body["channel"] not in ("sms", "email") or type(body["text"]) is not str):
+    if (type(body) is not dict or body.get("channel") not in ("sms", "email")
+            or not isinstance(body.get("text"), str)):
         raise ValueError
+    expected = {"channel", "text", "recipient"} if body["channel"] == "email" else {"channel", "text"}
+    if set(body) != expected:
+        raise ValueError
+    recipient = normalize_recipient(body["recipient"]) if body["channel"] == "email" else None
     match = re.fullmatch(MESSAGE, body["text"].strip())
     if not match:
         raise ValueError
-    return body["channel"], match[1]
+    return body["channel"], match[1], recipient
 
 
 def cycle(db):

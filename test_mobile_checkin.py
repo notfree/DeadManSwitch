@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -12,7 +14,7 @@ from urllib.parse import urlencode
 from console_app import running_console
 from deadman import StateError, init, operate
 from inbound_bridge import deliver_local, email_body
-from mobile_checkin import issue, submit
+from mobile_checkin import issue, mobile_page, normalize_recipient, submit
 from owner_totp import code_for_counter
 
 
@@ -71,6 +73,15 @@ class MobileStateTest(unittest.TestCase):
 
 
 class MobileHTTPTest(unittest.TestCase):
+    def test_email_address_is_opt_in_and_cannot_inject_mailto_headers(self):
+        self.assertNotIn(b"mailto:", mobile_page(False, True, None))
+        self.assertNotIn(b"mailto:", mobile_page(False, False, None, email_recipient="Dms@example.test"))
+        self.assertEqual(normalize_recipient("Dms@EXAMPLE.test"), "Dms@example.test")
+        for value in ("x@example.test?bcc=x@y.test", "x@example.test\r\nBcc: z@example.test",
+                      "x..z@example.test", "x@example..test", "x@example.test,x@other.test"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                normalize_recipient(value)
+
     def test_disabled_by_default(self):
         with tempfile.TemporaryDirectory() as directory:
             db = Path(directory) / "main.sqlite"
@@ -97,7 +108,8 @@ class MobileHTTPTest(unittest.TestCase):
             operate(db, "arm", int(time.time()))
             with running_console(db, key, ("127.0.0.1", 0), 1, mobile_enabled=True,
                                  mobile_host="checkin.example.test", mobile_seed=seed,
-                                 bridge_key=bridge, sms_number="+12025550123") as server:
+                                 bridge_key=bridge, sms_number="+12025550123",
+                                 email_recipient="Dms@example.test") as server:
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
@@ -127,7 +139,7 @@ class MobileHTTPTest(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn(b"Google Authenticator", body)
         self.assertIn(b"sms:+12025550123", body)
-        self.assertIn(b"mailto:DMS@saasi.club", body)
+        self.assertIn(b"mailto:Dms@example.test?subject=DMS%20CHECK-IN", body)
         manifest = json.loads(request("GET", "/mobile/manifest.webmanifest")[2])
         for icon in manifest["icons"]:
             self.assertTrue(request("GET", icon["src"])[2].startswith(b"\x89PNG"))
@@ -152,11 +164,35 @@ class MobileHTTPTest(unittest.TestCase):
         self.assertEqual(success, 200)
         self.assertNotIn("Set-Cookie", headers)
         self.assertIn("התיקוף אושר".encode(), body)
-        for channel in ("sms", "email"):
-            phrase = issue(db, channel, 90)
-            self.assertEqual(deliver_local(channel, phrase, b"x" * 48, port), 403)
-            self.assertEqual(deliver_local(channel, phrase, bridge, port), 200)
-            self.assertEqual(deliver_local(channel, phrase, bridge, port), 403)
+        sms = issue(db, "sms", 90)
+        self.assertEqual(deliver_local("sms", sms, b"x" * 48, port), 403)
+        self.assertEqual(deliver_local("sms", sms, bridge, port), 200)
+        self.assertEqual(deliver_local("sms", sms, bridge, port), 403)
+
+        phrase = issue(db, "email", 90)
+        self.assertEqual(deliver_local("email", phrase, bridge, port), 400)
+        self.assertEqual(deliver_local("email", phrase, bridge, port, recipient="Wrong@example.test"), 403)
+        keyfile = db.with_name("bridge.key")
+        keyfile.write_bytes(bridge)
+        keyfile.chmod(0o600)
+        cmd = [sys.executable, str(Path(__file__).with_name("inbound_bridge.py")),
+               "email", "--port", str(port), "--key-file", str(keyfile),
+               "--expected-recipient", "Dms@example.test"]
+
+        def receive(envelope, to):
+            raw = f"To: {to}\r\nSubject: DMS CHECK-IN\r\n\r\n{phrase}".encode()
+            cmd_with_recipient = cmd if envelope is None else [*cmd, "--envelope-recipient", envelope]
+            call = subprocess.run(cmd_with_recipient, input=raw, capture_output=True, timeout=5)
+            self.assertEqual(call.stdout, b"")
+            self.assertNotIn(phrase.encode(), call.stderr)
+            return call.returncode
+
+        self.assertEqual(receive(None, "Dms@example.test"), 65)
+        self.assertEqual(receive("Wrong@example.test", "Dms@example.test"), 65)
+        self.assertEqual(receive("Dms@EXAMPLE.test", "unrelated@example.test"), 0)
+        self.assertEqual(receive("Dms@example.test", "Dms@example.test"), 65)
+        self.assertEqual(sum(event["kind"] == "phone_check_in_email"
+                             for event in operate(db, "events", int(time.time()))), 1)
         otp = code_for_counter(seed, int(time.time()) // 30)
         payload = {"method": "totp", "code": otp}
         self.assertEqual(request("POST", "/mobile/check-in", form=payload, Origin="https://" + mobile)[0], 200)

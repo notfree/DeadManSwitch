@@ -16,6 +16,7 @@ services:
       DMS_MOBILE_TOTP_FILE: "${DMS_MOBILE_TOTP_FILE:-}"
       DMS_INBOUND_BRIDGE_KEY_FILE: "${DMS_INBOUND_BRIDGE_KEY_FILE:-}"
       DMS_SMS_NUMBER: "${DMS_SMS_NUMBER:-}"
+      DMS_EMAIL_RECIPIENT: "${DMS_EMAIL_RECIPIENT:-}"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health/ready', timeout=2).close()"]
       interval: 10s
